@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="410" height="198" viewBox="0 0 410 198" role="img">
+<title>Waktu tunggu pembaca, p95</title><style>
+text{font:13px system-ui,-apple-system,"Segoe UI",sans-serif;fill:#191919}
+.judul{font-size:14px;font-weight:600}.angka{font-weight:600}.besar{font-size:28px;font-weight:600}.redup{fill:#666;font-size:12px}
+.alas{fill:#fff;stroke:#e7e7e7}.utama{fill:#257de0}.banding{fill:#949494}.garis{stroke:#257de0;stroke-width:2;fill:none;stroke-linejoin:round;stroke-linecap:round}
+.isi{fill:#257de0;opacity:.1}.kisi{stroke:#e7e7e7}.sumbu{stroke:#c2c2c2}.acuan{stroke:#666;stroke-width:1.5;stroke-dasharray:6 4}.titik{fill:#257de0;stroke:#fff;stroke-width:2}
+.puncak{font-weight:600;paint-order:stroke;stroke:#fff;stroke-width:4px;stroke-linejoin:round}
+@media(prefers-color-scheme:dark){text{fill:#efefef}.redup{fill:#9c9c9c}.alas{fill:#0d1117;stroke:#303030}.utama,.isi{fill:#338ced}.banding{fill:#757575}.garis{stroke:#338ced}
+.kisi{stroke:#303030}.sumbu{stroke:#474747}.acuan{stroke:#9c9c9c}.titik{fill:#338ced;stroke:#0d1117}.puncak{stroke:#0d1117}}
+</style>
+<rect class="alas" x=".5" y=".5" width="409" height="197" rx="8"/>
+<text x="16" y="28" class="judul">Waktu tunggu pembaca, p95</text><text x="394" y="28" class="redup" text-anchor="end">ms</text>
+<text x="16" y="56" class="redup">Simpanan kosong</text><text x="16" y="78.5">Node saja</text><path class="banding" d="M98 67h242a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-242z"/><text x="351" y="78.5" class="angka">3.169</text><text x="16" y="100.5">azzuranext</text><path class="utama" d="M98 89h162.7a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-162.7z"/><text x="271.7" y="100.5" class="angka">2.148</text><path class="sumbu" d="M97.5 64V106"/><text x="16" y="132" class="redup">Simpanan terisi</text><text x="16" y="154.5">Node saja</text><path class="banding" d="M98 143h189.4a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-189.4z"/><text x="298.4" y="154.5" class="angka">2.492</text><text x="16" y="176.5">azzuranext</text><path class="utama" d="M98 165h0.8a0.8 0.8 0 0 1 0.8 0.8v12.4a0.8 0.8 0 0 1 -0.8 0.8h-0.8z"/><text x="106.6" y="176.5" class="angka">21</text><path class="sumbu" d="M97.5 140V182"/>
+</svg>

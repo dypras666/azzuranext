@@ -57,26 +57,18 @@ WantedBy=multi-user.target
 
 ## Hasil ukur
 
-Diukur di STB Amlogic S905X (4 inti Cortex-A53, RAM 2 GB, Armbian dari microSD) dengan situs berita Next.js 16. Rekaman 521 permintaan asli diputar ulang bersamaan ke Node saja dan ke azzuranext.
+Rekaman 521 permintaan asli ke situs berita Next.js 16, diputar ulang bersamaan ke Node saja dan ke azzuranext di STB Amlogic S905X (4 inti Cortex-A53, RAM 2 GB, Armbian dari microSD).
 
-| | Node saja | azzuranext |
-|---|---|---|
-| **Simpanan masih kosong, 10 menit** | | |
-| CPU | 26% satu inti | 23% satu inti |
-| RAM rata-rata | 114 MB | 88 MB |
-| Tulisan ke microSD | 63 MB | 11 MB |
-| Waktu tunggu pembaca (median) | 358 ms | 146 ms |
-| **Simpanan sudah terisi, 5 menit (dua kali lebih padat)** | | |
-| CPU | 38% satu inti | 12% satu inti |
-| RAM rata-rata | 133 MB | 100 MB |
-| Tulisan ke microSD | 56 MB | 3 MB |
-| Waktu tunggu pembaca (median) | 157 ms | 5 ms |
-| **Saat sepi, Node tidur** | | |
-| RAM | 132 MB | 0,5 MB |
+<p>
+<img src="uji/grafik/cpu.svg" alt="CPU" width="410">
+<img src="uji/grafik/ram.svg" alt="RAM rata-rata" width="410">
+<img src="uji/grafik/tulisan.svg" alt="Tulisan ke microSD" width="410">
+<img src="uji/grafik/tunggu.svg" alt="Waktu tunggu pembaca, median" width="410">
+</p>
 
 Kalau Node sedang tidur, halaman yang belum tersimpan butuh sekitar 5 detik karena Node harus bangun dulu.
 
-Angka lengkapnya ada di [uji/hasil.md](uji/hasil.md).
+Semua grafik dan tabel angkanya ada di [uji/hasil.md](uji/hasil.md).
 
 ## Setelan (`azzuranext.json`, boleh tidak ada)
 

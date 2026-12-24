@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="410" height="236" viewBox="0 0 410 236" role="img">
+<title>RAM menurut setelan</title><style>
+text{font:13px system-ui,-apple-system,"Segoe UI",sans-serif;fill:#191919}
+.judul{font-size:14px;font-weight:600}.angka{font-weight:600}.besar{font-size:28px;font-weight:600}.redup{fill:#666;font-size:12px}
+.alas{fill:#fff;stroke:#e7e7e7}.utama{fill:#257de0}.banding{fill:#949494}.garis{stroke:#257de0;stroke-width:2;fill:none;stroke-linejoin:round;stroke-linecap:round}
+.isi{fill:#257de0;opacity:.1}.kisi{stroke:#e7e7e7}.sumbu{stroke:#c2c2c2}.acuan{stroke:#666;stroke-width:1.5;stroke-dasharray:6 4}.titik{fill:#257de0;stroke:#fff;stroke-width:2}
+.puncak{font-weight:600;paint-order:stroke;stroke:#fff;stroke-width:4px;stroke-linejoin:round}
+@media(prefers-color-scheme:dark){text{fill:#efefef}.redup{fill:#9c9c9c}.alas{fill:#0d1117;stroke:#303030}.utama,.isi{fill:#338ced}.banding{fill:#757575}.garis{stroke:#338ced}
+.kisi{stroke:#303030}.sumbu{stroke:#474747}.acuan{stroke:#9c9c9c}.titik{fill:#338ced;stroke:#0d1117}.puncak{stroke:#0d1117}}
+</style>
+<rect class="alas" x=".5" y=".5" width="409" height="235" rx="8"/>
+<text x="16" y="28" class="judul">RAM menurut setelan</text><text x="394" y="28" class="redup" text-anchor="end">MB</text>
+<text x="16" y="54" class="redup">Heap 160 MB, arena 2</text><path class="banding" d="M16 60h330a4 4 0 0 1 4 4v2a4 4 0 0 1 -4 4h-330z"/><text x="357" y="69.5" class="angka">159</text><text x="16" y="92" class="redup">+ arena 1, ambang trim 128 KB, libvips satu utas</text><path class="banding" d="M16 98h185.1a4 4 0 0 1 4 4v2a4 4 0 0 1 -4 4h-185.1z"/><text x="212.1" y="107.5" class="angka">90</text><text x="16" y="130">+ heap 96 MB, semi-space 2 MB (dipakai)</text><path class="utama" d="M16 136h157.7a4 4 0 0 1 4 4v2a4 4 0 0 1 -4 4h-157.7z"/><text x="184.7" y="145.5" class="angka">77</text><text x="16" y="168" class="redup">+ optimize-for-size</text><path class="banding" d="M16 174h147.2a4 4 0 0 1 4 4v2a4 4 0 0 1 -4 4h-147.2z"/><text x="174.2" y="183.5" class="angka">72</text><text x="16" y="206" class="redup">Heap 80 MB, semi-space 4 MB, GC satu utas</text><path class="banding" d="M16 212h225a4 4 0 0 1 4 4v2a4 4 0 0 1 -4 4h-225z"/><text x="252" y="221.5" class="angka">109</text>
+</svg>

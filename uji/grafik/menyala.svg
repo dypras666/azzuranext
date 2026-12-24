@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="410" height="198" viewBox="0 0 410 198" role="img">
+<title>Menyala, tidur, dan bangun</title><style>
+text{font:13px system-ui,-apple-system,"Segoe UI",sans-serif;fill:#191919}
+.judul{font-size:14px;font-weight:600}.angka{font-weight:600}.besar{font-size:28px;font-weight:600}.redup{fill:#666;font-size:12px}
+.alas{fill:#fff;stroke:#e7e7e7}.utama{fill:#257de0}.banding{fill:#949494}.garis{stroke:#257de0;stroke-width:2;fill:none;stroke-linejoin:round;stroke-linecap:round}
+.isi{fill:#257de0;opacity:.1}.kisi{stroke:#e7e7e7}.sumbu{stroke:#c2c2c2}.acuan{stroke:#666;stroke-width:1.5;stroke-dasharray:6 4}.titik{fill:#257de0;stroke:#fff;stroke-width:2}
+.puncak{font-weight:600;paint-order:stroke;stroke:#fff;stroke-width:4px;stroke-linejoin:round}
+@media(prefers-color-scheme:dark){text{fill:#efefef}.redup{fill:#9c9c9c}.alas{fill:#0d1117;stroke:#303030}.utama,.isi{fill:#338ced}.banding{fill:#757575}.garis{stroke:#338ced}
+.kisi{stroke:#303030}.sumbu{stroke:#474747}.acuan{stroke:#9c9c9c}.titik{fill:#338ced;stroke:#0d1117}.puncak{stroke:#0d1117}}
+</style>
+<rect class="alas" x=".5" y=".5" width="409" height="197" rx="8"/>
+<text x="16" y="28" class="judul">Menyala, tidur, dan bangun</text>
+<text x="16" y="72" class="besar">0,7 detik</text><text x="16" y="91" class="redup">siap melayani</text><text x="208" y="72" class="besar">0,5 MB</text><text x="208" y="91" class="redup">RAM saat Node tidur</text><text x="208" y="107" class="redup">Node saja 132 MB saat sepi</text><text x="16" y="146" class="besar">2 detik</text><text x="16" y="165" class="redup">Node bangun</text><text x="208" y="146" class="besar">5–8 detik</text><text x="208" y="165" class="redup">halaman baru saat Node tidur</text>
+</svg>
