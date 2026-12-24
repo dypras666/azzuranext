@@ -1,0 +1,5 @@
+# Cortex-A53 di S905X dan sejenisnya. Biner ini memakai instruksi AES, SHA-2, dan CRC milik CPU itu,
+# jadi hapus baris rustflags kalau CPU sasarannya tidak punya (misalnya Raspberry Pi 4).
+[target.aarch64-unknown-linux-musl]
+linker = "rust-lld"
+rustflags = ["-Ctarget-cpu=cortex-a53"]

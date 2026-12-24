@@ -1,0 +1,42 @@
+// Meniru bagian next/dist/server/lib/start-server yang dipakai azzuranext, dengan halaman yang perilakunya bisa ditebak.
+const http = require('node:http');
+const hitung = {}, terakhir = {};
+const VARY = 'rsc, next-router-state-tree, next-router-prefetch, next-router-segment-prefetch';
+const isr = (d = 1) => ({ 'x-nextjs-cache': 'MISS', 'x-nextjs-prerender': '1', 'x-nextjs-stale-time': '300', 'Cache-Control': `s-maxage=${d}, stale-while-revalidate=100000`, Vary: VARY, 'Content-Type': 'text/html; charset=utf-8', 'X-Powered-By': 'Next.js' });
+const dinamis = { 'Cache-Control': 'private, no-cache, no-store, max-age=0, must-revalidate', Vary: VARY, 'Content-Type': 'text/html; charset=utf-8' };
+const isi = (s) => `<!doctype html><p>${s}</p>` + '<i>panjang</i>'.repeat(300);
+const tunggu = (ms) => new Promise((r) => setTimeout(r, ms));
+// di Windows anak tidak ikut mati saat induknya dihentikan paksa
+setInterval(() => { try { process.kill(process.ppid, 0); } catch { process.exit(0); } }, 300).unref();
+exports.startServer = async ({ port, hostname, config }) => {
+  if (process.env.GAGAL_NYALA) process.exit(3);
+  await tunggu(+process.env.LAMA_NYALA || 0);
+  http.createServer(async (q, r) => {
+    const j = q.url.split('?')[0], n = hitung[j] = (hitung[j] || 0) + 1;
+    terakhir[j] = { tajuk: q.headers, url: q.url, cara: q.method };
+    const jawab = (status, t, b) => { r.writeHead(status, t); r.end(b); };
+    if (j === '/__hitung/') return jawab(200, { ...dinamis, 'Content-Type': 'application/json' }, JSON.stringify({ hitung, terakhir, pid: process.pid, compress: config.compress, flush: config.experimental.isrFlushToDisk, sebelum: globalThis.sebelumJalan, dariAtur: process.env.DARI_ATUR }));
+    if (j === '/' || j.startsWith('/isr')) return jawab(200, isr(), isi(`isr ${n}`));
+    if (j === '/robots.txt' || j === '/peta.xml') return jawab(200, { 'Content-Type': 'text/plain', 'Cache-Control': 'public, max-age=0, must-revalidate', 'x-nextjs-cache': 'HIT', Vary: VARY }, `robots ${n}`);
+    if (j.startsWith('/rss')) return jawab(200, { 'Content-Type': 'application/xml', 'Cache-Control': 's-maxage=100' }, `<a>${q.headers['x-forwarded-host'] || q.headers.host} ${n}</a>`);
+    if (j === '/potong/') return q.headers.range ? jawab(206, { 'Content-Type': 'video/mp4', 'Cache-Control': 's-maxage=100', 'Content-Range': 'bytes 0-9/4000' }, 'x'.repeat(10)) : jawab(200, { 'Content-Type': 'video/mp4', 'Cache-Control': 's-maxage=100' }, 'x'.repeat(4000));
+    if (j === '/tetap/') return jawab(200, isr(), isi('selalu sama'));
+    if (j.startsWith('/lama')) return jawab(200, isr(1000), isi(`lama ${n}`));
+    if (j === '/macet/') return tunggu(1e6);
+    if (j === '/dinamis/' || j.startsWith('/paksa/')) return jawab(200, dinamis, isi(`dinamis ${n} ${q.headers.cookie || 'tanpa cookie'}`));
+    if (j === '/cookie/') return jawab(200, { ...isr(100), 'Set-Cookie': 'a=1' }, isi(`cookie ${n}`));
+    if (j === '/vary/') return jawab(200, { ...isr(100), Vary: 'Cookie' }, isi(`vary ${n}`));
+    if (j === '/dinamis-lambat/') { await tunggu(400); return jawab(200, dinamis, isi(`lambat ${n}`)); }
+    if (j.startsWith('/lambat')) { await tunggu(500); return jawab(200, isr(100), isi(`lambat ${n}`)); }
+    if (j === '/rusak/') return n === 1 ? jawab(200, isr(), isi('masih bagus')) : jawab(500, dinamis, 'rusak');
+    if (j === '/dihapus/') return n === 1 ? jawab(200, isr(), isi('masih ada')) : jawab(404, dinamis, isi('tidak ada'));
+    if (j === '/besar/') { r.writeHead(200, isr(100)); for (let i = 0; i < 10; i++) if (!r.write(Buffer.alloc(1 << 20, 97 + i))) await new Promise((k) => r.once('drain', k)); return r.end(); }
+    if (j === '/putus/') { r.writeHead(200, { ...isr(100), 'Content-Length': 5000 }); r.write('separuh'); await tunggu(50); return r.destroy(); }
+    if (j === '/alir/') { r.writeHead(200, dinamis); r.write(isi('potongan awal')); await tunggu(700); return r.end(isi('potongan akhir')); }
+    if (j === '/_next/image/') return jawab(200, { 'Content-Type': (q.headers.accept || '').includes('image/webp') ? 'image/webp' : 'image/jpeg', 'Cache-Control': 'public, max-age=1000, must-revalidate', Vary: 'Accept', ETag: '"gambar"' }, Buffer.alloc(3000, n));
+    if (j === '/mati/') { r.destroy(); process.exit(1); }
+    if (j === '/kirim/') { let b = ''; for await (const c of q) b += c; return jawab(201, dinamis, `terima ${b.length} ${b.slice(0, 20)}`); }
+    if (q.headers.rsc) return jawab(200, { ...isr(1), 'Content-Type': 'text/x-component' }, `rsc ${n}`.padEnd(2000, '.'));
+    return jawab(404, dinamis, isi('tidak ketemu'));
+  }).listen(port, hostname);
+};

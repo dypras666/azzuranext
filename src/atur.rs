@@ -1,0 +1,215 @@
+//! Setelan: gabungan `azzuranext.json` (boleh tidak ada), variabel lingkungan, dan berkas hasil build Next.js.
+use serde_json::Value;
+use std::{collections::HashMap, fs, path::{Path, PathBuf}};
+
+/// Server tujuan penerusan, misalnya `https://www.contoh.id`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Asal { pub tls: bool, pub nama: String, pub port: u16 }
+
+impl Asal {
+    pub fn baca(s: &str) -> Option<Asal> {
+        let (tls, sisa) = match s.split_once("://") { Some(("https", x)) => (true, x), Some(("http", x)) => (false, x), _ => return None };
+        let sisa = sisa.trim_end_matches('/');
+        let (nama, port) = match sisa.rsplit_once(':') { Some((n, p)) => (n, p.parse().ok()?), None => (sisa, if tls { 443 } else { 80 }) };
+        (!nama.is_empty() && !nama.contains(['/', '?', '@'])).then(|| Asal { tls, nama: nama.into(), port })
+    }
+    /// Isi tajuk Host: port hanya ditulis kalau bukan bawaan.
+    pub fn host(&self) -> String {
+        if self.port == if self.tls { 443 } else { 80 } { self.nama.clone() } else { format!("{}:{}", self.nama, self.port) }
+    }
+}
+
+/// Pola rute Next.js yang dibaca longgar: lebih baik mengira kena daripada terlewat.
+#[derive(Debug, PartialEq)]
+pub struct Pola { awalan: String, persis: bool, kecuali: Vec<String> }
+
+impl Pola {
+    fn baca(pola: &str) -> Pola {
+        let mut kecuali = vec![];
+        // pola middleware yang lazim: /((?!api|_next/static|_next/image|favicon.ico).*)
+        if let Some(x) = pola.strip_prefix("/((?!") && let Some((isi, _)) = x.split_once(')') {
+            kecuali = isi.split('|').map(|s| s.replace('\\', "")).filter(|s| !s.is_empty() && !s.contains(['(', '[', '*', '$', '+', '^', '?'])).map(|s| format!("/{s}")).collect();
+        }
+        Pola { awalan: awalan_pola(pola), persis: !pola.contains(KHUSUS), kecuali }
+    }
+    fn semua() -> Pola { Pola { awalan: String::new(), persis: false, kecuali: vec![] } }
+    pub fn kena(&self, jalur: &str) -> bool {
+        let j = jalur.to_ascii_lowercase();
+        if self.persis { let j = j.trim_end_matches('/'); return j == self.awalan || j.strip_suffix("/index") == Some(&self.awalan); }
+        j.starts_with(&self.awalan) && !self.kecuali.iter().any(|k| jalur.starts_with(k.as_str()))
+    }
+}
+
+/// Aturan bersyarat (`has`/`missing`): kalau permintaan membawa kuncinya, jawabannya bisa berbeda dan tidak boleh lewat simpanan.
+#[derive(Debug, PartialEq)]
+pub enum Kunci { Kueri(String), Tajuk(String), Cookie(String) }
+
+const KHUSUS: [char; 7] = [':', '(', '*', '{', '[', '?', '+'];
+/// Bagian tetap di depan sebuah pola rute, sebelum parameter atau regex pertama.
+fn awalan_pola(s: &str) -> String {
+    s.split(KHUSUS).next().unwrap_or("").trim_end_matches('/').to_ascii_lowercase()
+}
+
+#[derive(Debug)]
+pub struct Atur {
+    pub akar: PathBuf,
+    pub dist: PathBuf,
+    pub nama_dist: String,
+    pub alamat: String,
+    pub port: u16,
+    pub node: String,
+    pub opsi_node: Vec<String>,
+    pub lingkungan: Vec<(String, String)>,
+    pub sebelum: Vec<String>,
+    /// Halaman dinamis yang isinya hanya bergantung pada alamat: awalan jalur dan umur segarnya (detik).
+    pub paksa: Vec<(String, u32)>,
+    pub teruskan: Vec<(String, Asal)>,
+    /// Tujuan untuk berkas `/_next/static/` yang tidak ada di sini (misalnya build lama di server lain).
+    pub hilang: Option<Asal>,
+    pub tidur: u64,
+    pub tunda: u64,
+    pub batas_ram: u64,
+    pub batas_disk: u64,
+    pub serentak: usize,
+    pub serentak_bot: usize,
+    pub segar_bot: u32,
+    pub simpanan: PathBuf,
+    // dari hasil build
+    pub build: String,
+    pub basis: String,
+    pub garis_miring: bool,
+    pub gambar_jalur: String,
+    pub gambar_format: Vec<String>,
+    pub i18n: bool,
+    pub syarat: Vec<(Pola, Kunci)>,
+    pub pakai_host: bool,
+    pub tajuk: Vec<Pola>,
+    pub penengah: Vec<Pola>,
+    /// Rute berkas buatan (robots.txt, favicon.ico, sitemap.xml) dengan umur segar dan basinya dalam detik.
+    /// Next menjawabnya dengan max-age=0, padahal ia sendiri memakai salinan yang sama selama umur itu.
+    pub rute: HashMap<String, (u32, u32)>,
+}
+
+const REDIRECT_BERKAS: &str = r"/:file((?!\.well-known(?:/.*)?)(?:[^/]+/)*[^/]+\.\w+)/";
+const REDIRECT_HALAMAN: &str = r"/:notfile((?!\.well-known(?:/.*)?)(?:[^/]+/)*[^/\.]+)";
+
+fn json(p: &Path) -> Result<Option<Value>, String> {
+    match fs::read(p) {
+        Ok(b) => serde_json::from_slice(&b).map(Some).map_err(|e| format!("{} bukan JSON yang sah: {e}", p.display())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("{} tidak bisa dibaca: {e}", p.display())),
+    }
+}
+fn teks(v: &Value) -> Option<String> { v.as_str().map(str::to_owned) }
+fn daftar(v: &Value) -> Vec<String> { v.as_array().into_iter().flatten().filter_map(teks).collect() }
+
+impl Atur {
+    pub fn baca(akar: &Path) -> Result<Atur, String> {
+        let akar = fs::canonicalize(akar).map_err(|e| format!("folder {} tidak ada: {e}", akar.display()))?;
+        // di Windows, canonicalize menambah awalan yang tidak dikenal Node
+        let akar = akar.to_str().and_then(|s| s.strip_prefix(r"\\?\")).map(PathBuf::from).unwrap_or(akar);
+        let s = json(&akar.join("azzuranext.json"))?.unwrap_or(Value::Null);
+        if !s.is_null() && !s.is_object() { return Err("azzuranext.json harus berupa objek".into()); }
+        const KENAL: [&str; 17] = ["dist", "node", "opsiNode", "lingkungan", "sebelum", "simpan", "teruskan", "hilang", "tidur", "tunda", "batasRam", "batasDisk", "serentak", "serentakBot", "segarBot", "folderSimpanan", "alamat"];
+        if let Some(k) = s.as_object().and_then(|o| o.keys().find(|k| !KENAL.contains(&k.as_str()))) { return Err(format!("azzuranext.json: setelan \"{k}\" tidak dikenal")); }
+        let angka = |k: &str, bawaan: u64| -> Result<u64, String> { match &s[k] { Value::Null => Ok(bawaan), v => v.as_u64().ok_or(format!("azzuranext.json: \"{k}\" harus angka bulat")) } };
+        let asal = |k: &str, v: &Value| -> Result<Asal, String> { v.as_str().and_then(Asal::baca).ok_or(format!("azzuranext.json: \"{k}\" harus alamat server, misalnya https://www.contoh.id")) };
+
+        let nama_dist = teks(&s["dist"]).unwrap_or(".next".into());
+        let dist = akar.join(&nama_dist);
+        let build = fs::read_to_string(dist.join("BUILD_ID")).map_err(|_| format!("{} bukan hasil build Next.js: BUILD_ID tidak ada", akar.display()))?.trim().to_owned();
+        let wajib = json(&dist.join("required-server-files.json"))?.ok_or("required-server-files.json tidak ada. Build dengan output: 'standalone' dulu")?;
+        let konfig = &wajib["config"];
+        let rute = json(&dist.join("routes-manifest.json"))?.ok_or("routes-manifest.json tidak ada")?;
+
+        let (mut syarat, mut pakai_host) = (vec![], false);
+        let semua = [&rute["redirects"], &rute["headers"], &rute["rewrites"], &rute["rewrites"]["beforeFiles"], &rute["rewrites"]["afterFiles"], &rute["rewrites"]["fallback"]];
+        for a in semua.iter().flat_map(|v| v.as_array().into_iter().flatten()).filter(|a| a["internal"] != true) {
+            for h in [&a["has"], &a["missing"]].iter().flat_map(|v| v.as_array().into_iter().flatten()) {
+                let k = h["key"].as_str().unwrap_or("").to_owned();
+                let k = match h["type"].as_str() { Some("query") => Kunci::Kueri(k), Some("header") => Kunci::Tajuk(k.to_ascii_lowercase()), Some("cookie") => Kunci::Cookie(k), _ => { pakai_host = true; continue } };
+                syarat.push((a["source"].as_str().map_or_else(Pola::semua, Pola::baca), k));
+            }
+        }
+        let sumber: Vec<&str> = rute["redirects"].as_array().into_iter().flatten().filter(|a| a["internal"] == true).filter_map(|a| a["source"].as_str()).collect();
+        let basis = konfig["basePath"].as_str().unwrap_or("").to_owned();
+        let garis_miring = konfig["trailingSlash"] == true && basis.is_empty() && konfig["i18n"].is_null() && sumber.contains(&REDIRECT_BERKAS) && sumber.contains(&REDIRECT_HALAMAN);
+
+        let mut penengah = vec![];
+        for (berkas, kunci) in [("server/middleware-manifest.json", "middleware"), ("server/functions-config-manifest.json", "functions")] {
+            let Some(m) = json(&dist.join(berkas))? else { continue };
+            for (nama, isi) in m[kunci].as_object().into_iter().flatten().filter(|(n, _)| kunci == "middleware" || n.contains("middleware") || n.contains("proxy")) {
+                let pola: Vec<_> = isi["matchers"].as_array().into_iter().flatten().filter_map(|x| x["originalSource"].as_str()).map(Pola::baca).collect();
+                if pola.is_empty() && !nama.is_empty() { penengah.push(Pola::semua()) } else { penengah.extend(pola) }
+            }
+        }
+
+        let bawaan = json(&dist.join("prerender-manifest.json"))?.unwrap_or(Value::Null);
+        let setahun = crate::tajuk::SETAHUN;
+        let detik = |v: &Value| v.as_u64().map_or(setahun, |n| n.min(setahun as u64) as u32);
+        let rute_berkas = bawaan["routes"].as_object().into_iter().flatten().filter(|(_, v)| v["dataRoute"].is_null() && (v["initialRevalidateSeconds"] == false || v["initialRevalidateSeconds"].as_u64() > Some(0)))
+            .map(|(k, v)| (format!("{basis}{k}"), (detik(&v["initialRevalidateSeconds"]), detik(&v["initialExpireSeconds"])))).collect();
+
+        let mut paksa = vec![];
+        for (k, v) in s["simpan"].as_object().into_iter().flatten() {
+            if !k.starts_with('/') { return Err(format!("azzuranext.json: awalan \"{k}\" di \"simpan\" harus diawali /")); }
+            paksa.push((k.clone(), v.as_u64().filter(|n| (1..=86400).contains(n)).ok_or(format!("azzuranext.json: umur \"{k}\" harus 1 sampai 86400 detik"))? as u32));
+        }
+        paksa.sort_by_key(|(k, _)| std::cmp::Reverse(k.len()));
+        let mut teruskan = vec![];
+        for (k, v) in s["teruskan"].as_object().into_iter().flatten() { teruskan.push((k.clone(), asal("teruskan", v)?)); }
+
+        let simpanan = teks(&s["folderSimpanan"]).map(|p| akar.join(p)).unwrap_or(dist.join("cache").join("azzuranext"));
+        Ok(Atur {
+            alamat: teks(&s["alamat"]).or_else(|| std::env::var("AZN_ALAMAT").ok()).unwrap_or("0.0.0.0".into()),
+            port: std::env::var("PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(3000),
+            node: teks(&s["node"]).map(|n| if n.contains('/') { akar.join(n).to_string_lossy().into_owned() } else { n }).unwrap_or("node".into()),
+            opsi_node: if s["opsiNode"].is_null() { vec!["--max-old-space-size=128".into(), "--max-semi-space-size=2".into()] } else { daftar(&s["opsiNode"]) },
+            lingkungan: s["lingkungan"].as_object().into_iter().flatten().filter_map(|(k, v)| Some((k.clone(), teks(v)?))).collect(),
+            sebelum: daftar(&s["sebelum"]),
+            paksa, teruskan,
+            hilang: if s["hilang"].is_null() { None } else { Some(asal("hilang", &s["hilang"])?) },
+            tidur: angka("tidur", 300)?, tunda: angka("tunda", 20)?,
+            batas_ram: angka("batasRam", 256)?, batas_disk: angka("batasDisk", 500)? * 1048576,
+            serentak: angka("serentak", 6)?.max(1) as usize, serentak_bot: angka("serentakBot", 2)?.max(1) as usize,
+            segar_bot: angka("segarBot", 3600)?.min(31536000) as u32,
+            simpanan, build, basis, garis_miring,
+            gambar_jalur: konfig["images"]["path"].as_str().unwrap_or("/_next/image").trim_end_matches('/').to_owned(),
+            gambar_format: daftar(&konfig["images"]["formats"]),
+            i18n: !konfig["i18n"].is_null(),
+            syarat, pakai_host,
+            tajuk: rute["headers"].as_array().into_iter().flatten().filter_map(|a| a["source"].as_str()).map(Pola::baca).collect(),
+            penengah, rute: rute_berkas, akar, dist, nama_dist,
+        })
+    }
+    pub fn lewat_penengah(&self, jalur: &str) -> bool { self.penengah.iter().any(|p| p.kena(jalur)) }
+    /// Aturan `headers()` di next.config bisa menambah tajuk di jalur ini, jadi berkasnya jangan dilayani langsung.
+    pub fn ada_tajuk(&self, jalur: &str) -> bool { self.tajuk.iter().any(|p| p.kena(jalur)) }
+    pub fn umur_paksa(&self, jalur: &str) -> Option<u32> { self.paksa.iter().find(|(a, _)| jalur.starts_with(a.as_str())).map(|x| x.1) }
+}
+
+#[cfg(test)]
+mod uji {
+    use super::*;
+    #[test]
+    fn asal_dibaca() {
+        assert_eq!(Asal::baca("https://www.contoh.id/"), Some(Asal { tls: true, nama: "www.contoh.id".into(), port: 443 }));
+        assert_eq!(Asal::baca("http://127.0.0.1:9000").unwrap().host(), "127.0.0.1:9000");
+        for x in ["ftp://a", "contoh.id", "https://", "https://a@b", "https://a/b"] { assert_eq!(Asal::baca(x), None, "{x}"); }
+    }
+    #[test]
+    fn pola_longgar() {
+        let p = Pola::baca("/api/:path*");
+        assert!(p.kena("/api/x") && p.kena("/api") && p.kena("/API/x") && !p.kena("/berita/"));
+        let p = Pola::baca("/((?!api|_next/static|_next/image|favicon.ico).*)");
+        assert!(p.kena("/") && p.kena("/akun/") && !p.kena("/_next/static/a.js") && !p.kena("/api/x"));
+        // potongan yang bukan teks biasa tidak boleh dianggap pengecualian
+        assert!(Pola::baca("/((?!.*\\..*).*)").kena("/logo.png"));
+        assert!(Pola::baca("/(.*)").kena("/apa/saja"));
+        let p = Pola::baca("/");
+        assert!(p.kena("/") && p.kena("/index") && !p.kena("/berita/"), "tanpa parameter berarti persis");
+        let p = Pola::baca("/Masuk");
+        assert!(p.kena("/masuk/") && p.kena("/masuk") && !p.kena("/masuk/lagi/") && !p.kena("/"));
+        assert!(Pola::baca("/blog/:slug").kena("/blog/a/") && !Pola::baca("/blog/:slug").kena("/berita/a/"));
+    }
+}

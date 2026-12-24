@@ -1,0 +1,352 @@
+//! Simpanan jawaban di disk. Isinya sudah padat, jadi menjawab cukup membaca satu berkas (biasanya dari page cache kernel).
+//! Supaya microSD awet, halaman yang sering disegarkan ditahan di RAM dan ditulis paling sering 15 menit sekali.
+use crate::kunci::Kunci;
+use bytes::Bytes;
+use hyper::header::{HeaderName, HeaderValue};
+use std::{cell::{Cell, RefCell}, collections::HashMap, fs, io::{self, Read, Write}, path::{Path, PathBuf}, rc::Rc, time::{SystemTime, UNIX_EPOCH}};
+use tokio::{sync::Semaphore, task::{spawn_blocking, spawn_local}};
+
+const TUNDA_TULIS: u32 = 900;
+const BATAS_PANAS: usize = 6 << 20;
+const TANDA: &[u8; 4] = b"AZN1";
+
+pub fn kini() -> u32 { SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs() as u32) }
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Isi {
+    pub status: u16,
+    pub tajuk: Vec<(HeaderName, HeaderValue)>,
+    pub badan: Bytes,
+    pub gzip: bool,
+    /// Halaman yang disusun tanpa melihat kueri, jadi `/?utm_source=x` boleh dijawab dengan salinan `/`.
+    pub tanpa_kueri: bool,
+    pub waktu: u32,
+    pub segar: u32,
+    pub basi: u32,
+    /// Sidik isi sebelum dipadatkan, dipakai sebagai ETag dan untuk mengenali isi yang tidak berubah.
+    pub etag: u64,
+}
+
+struct Catatan { waktu: u32, pakai: u32, tulis: u32, ukuran: u32, antre: bool }
+/// Hasil pencarian. `waktu` bisa lebih baru daripada yang tertulis di berkas kalau isinya ternyata tidak berubah.
+/// `usang`: pemilik meminta simpanan lama disusun ulang. `hangus`: aplikasi sudah mengubah isinya, jadi hanya boleh dipakai kalau darurat.
+pub struct Temu { pub isi: Rc<Isi>, pub waktu: u32, pub usang: bool, pub hangus: bool }
+
+pub struct Simpanan {
+    dir: PathBuf,
+    batas: u64,
+    indeks: RefCell<HashMap<u128, Catatan>>,
+    panas: RefCell<HashMap<u128, (String, Rc<Isi>)>>,
+    besar_panas: Cell<usize>,
+    total: Cell<u64>,
+    lengkap: Cell<bool>,
+    penulis: Semaphore,
+    usang_sampai: Cell<u32>,
+    hangus_sampai: Cell<u32>,
+    keluh: Cell<u32>,
+    pub ditulis: Cell<u64>,
+}
+
+fn letak(dir: &Path, s: u128) -> PathBuf { let h = format!("{s:032x}"); dir.join(&h[..2]).join(&h[2..]) }
+
+fn kepala(teks: &str, i: &Isi) -> Vec<u8> {
+    let mut k = format!("{teks}\n{} {} {} {} {} {} {:x}\n", i.status, i.waktu, i.segar, i.basi, i.gzip as u8, i.tanpa_kueri as u8, i.etag).into_bytes();
+    for (n, v) in &i.tajuk { k.extend_from_slice(n.as_str().as_bytes()); k.extend_from_slice(b": "); k.extend_from_slice(v.as_bytes()); k.push(b'\n'); }
+    let mut b = TANDA.to_vec();
+    b.extend_from_slice(&(k.len() as u32).to_le_bytes());
+    b.extend_from_slice(&(i.badan.len() as u32).to_le_bytes());
+    b.extend_from_slice(&k);
+    b
+}
+/// None kalau berkasnya rusak, terpotong, atau milik kunci lain.
+fn urai(b: Vec<u8>, teks: &str) -> Option<Isi> {
+    let b = Bytes::from(b);
+    if b.get(..4)? != TANDA { return None; }
+    let angka = |i: usize| -> Option<usize> { Some(u32::from_le_bytes(b.get(i..i + 4)?.try_into().ok()?) as usize) };
+    let (nk, nb) = (angka(4)?, angka(8)?);
+    if b.len() != 12usize.checked_add(nk)?.checked_add(nb)? { return None; }
+    let mut baris = b[12..12 + nk].split(|c| *c == b'\n');
+    if baris.next()? != teks.as_bytes() { return None; }
+    let n: Vec<&str> = std::str::from_utf8(baris.next()?).ok()?.split(' ').collect();
+    let [status, waktu, segar, basi, gzip, tanpa, etag] = n[..] else { return None };
+    let mut tajuk = vec![];
+    for x in baris.filter(|x| !x.is_empty()) {
+        let p = x.windows(2).position(|w| w == b": ")?;
+        tajuk.push((HeaderName::from_bytes(&x[..p]).ok()?, HeaderValue::from_bytes(&x[p + 2..]).ok()?));
+    }
+    Some(Isi { status: status.parse().ok()?, waktu: waktu.parse().ok()?, segar: segar.parse().ok()?, basi: basi.parse().ok()?, gzip: gzip == "1", tanpa_kueri: tanpa == "1", etag: u64::from_str_radix(etag, 16).ok()?, tajuk, badan: b.slice(12 + nk..) })
+}
+
+fn buka(p: &Path) -> io::Result<fs::File> {
+    // O_NOATIME: membaca simpanan tidak boleh ikut menulis ke microSD
+    #[cfg(target_os = "linux")]
+    { use std::os::unix::fs::OpenOptionsExt; if let Ok(f) = fs::OpenOptions::new().read(true).custom_flags(libc::O_NOATIME).open(p) { return Ok(f); } }
+    fs::File::open(p)
+}
+fn baca(p: &Path, teks: &str) -> Option<Isi> {
+    let mut f = buka(p).ok()?;
+    let mut b = Vec::with_capacity(f.metadata().ok()?.len() as usize);
+    f.read_to_end(&mut b).ok()?;
+    let i = urai(b, teks);
+    if i.is_none() { let _ = fs::remove_file(p); }
+    i
+}
+fn tulis(p: &Path, kepala: &[u8], badan: &[u8]) -> io::Result<()> {
+    let sementara = p.with_extension("tmp");
+    let coba = || -> io::Result<()> { let mut f = fs::File::create(&sementara)?; f.write_all(kepala)?; f.write_all(badan) };
+    if let Err(e) = coba() {
+        if e.kind() != io::ErrorKind::NotFound { let _ = fs::remove_file(&sementara); return Err(e); }
+        if let Some(d) = p.parent() { fs::create_dir_all(d)?; }
+        coba()?;
+    }
+    // Yang lama dihapus dulu: rename yang menimpa membuat ext4 langsung menulis ke kartu, padahal ini hanya simpanan.
+    let _ = fs::remove_file(p);
+    fs::rename(&sementara, p)
+}
+
+impl Simpanan {
+    /// `akar/<build>`: build baru memakai folder baru karena halaman lama merujuk ke berkas JS yang sudah tidak ada.
+    pub fn buka(akar: &Path, build: &str, batas: u64) -> io::Result<Rc<Simpanan>> {
+        let nama = format!("{:032x}", crate::kunci::sidik(build.as_bytes()))[..12].to_owned();
+        let dir = akar.join(&nama);
+        fs::create_dir_all(&dir)?;
+        let tanda: Vec<u32> = fs::read_to_string(dir.join("tanda")).unwrap_or_default().split(' ').filter_map(|n| n.parse().ok()).collect();
+        let tanda = |i: usize| Cell::new(tanda.get(i).copied().unwrap_or(0));
+        let s = Rc::new(Simpanan { dir: dir.clone(), batas, indeks: Default::default(), panas: Default::default(), besar_panas: Cell::new(0), total: Cell::new(0), lengkap: Cell::new(false), penulis: Semaphore::new(1), usang_sampai: tanda(0), hangus_sampai: tanda(1), keluh: Cell::new(0), ditulis: Cell::new(0) });
+        let (t, akar) = (s.clone(), akar.to_owned());
+        spawn_local(async move {
+            let isi = spawn_blocking(move || {
+                for e in fs::read_dir(&akar).into_iter().flatten().flatten() {
+                    // hanya folder simpanan build lama, yang namanya 12 huruf heksadesimal
+                    let n = e.file_name().to_string_lossy().into_owned();
+                    if n != nama && n.len() == 12 && n.bytes().all(|c| c.is_ascii_hexdigit()) { let _ = fs::remove_dir_all(e.path()); }
+                }
+                pindai(&dir)
+            }).await.unwrap_or_default();
+            for (k, ukuran, waktu) in isi {
+                t.indeks.borrow_mut().entry(k).or_insert_with(|| { t.total.set(t.total.get() + ukuran as u64); Catatan { waktu, pakai: waktu, tulis: waktu, ukuran, antre: false } });
+            }
+            t.lengkap.set(true);
+            t.rapikan();
+        });
+        Ok(s)
+    }
+    pub fn folder(&self) -> &Path { &self.dir }
+    pub fn jumlah(&self) -> (usize, u64) { (self.indeks.borrow().len(), self.total.get()) }
+
+    pub async fn ambil(&self, k: &Kunci) -> Option<Temu> {
+        if let Some((_, isi)) = self.panas.borrow().get(&k.sidik) { return Some(self.temu(k.sidik, isi.clone())); }
+        if self.lengkap.get() && !self.indeks.borrow().contains_key(&k.sidik) { return None; }
+        let (p, teks) = (letak(&self.dir, k.sidik), k.teks.clone());
+        match spawn_blocking(move || baca(&p, &teks)).await.ok().flatten() {
+            Some(i) => {
+                let ukuran = i.badan.len() as u32;
+                self.indeks.borrow_mut().entry(k.sidik).or_insert_with(|| { self.total.set(self.total.get() + ukuran as u64); Catatan { waktu: i.waktu, pakai: 0, tulis: i.waktu, ukuran, antre: false } });
+                Some(self.temu(k.sidik, Rc::new(i)))
+            }
+            // bisa jadi sudah masuk RAM selagi disk dibaca
+            None => match self.panas.borrow().get(&k.sidik) {
+                Some((_, isi)) => Some(self.temu(k.sidik, isi.clone())),
+                None => { self.lupakan(k.sidik); None }
+            },
+        }
+    }
+    fn temu(&self, s: u128, isi: Rc<Isi>) -> Temu {
+        let mut x = self.indeks.borrow_mut();
+        let waktu = match x.get_mut(&s) { Some(c) => { c.pakai = kini(); c.waktu.max(isi.waktu) } None => isi.waktu };
+        Temu { isi, waktu, usang: waktu <= self.usang_sampai.get(), hangus: waktu <= self.hangus_sampai.get() }
+    }
+    fn lupakan(&self, s: u128) { if let Some(c) = self.indeks.borrow_mut().remove(&s) { self.total.set(self.total.get().saturating_sub(c.ukuran as u64)); } }
+
+    /// Menandai alamat sedang menunggu disegarkan. false kalau sudah mengantre.
+    pub fn antrekan(&self, s: u128) -> bool { self.indeks.borrow_mut().get_mut(&s).is_some_and(|c| !std::mem::replace(&mut c.antre, true)) }
+    pub fn batal_antre(&self, s: u128) { if let Some(c) = self.indeks.borrow_mut().get_mut(&s) { c.antre = false; } }
+    /// Isi hasil penyegaran sama persis, cukup umurnya yang diperbarui.
+    pub fn masih_sama(&self, s: u128) { if let Some(c) = self.indeks.borrow_mut().get_mut(&s) { c.waktu = kini(); c.antre = false; } }
+    /// Semua simpanan dianggap basi, jadi disusun ulang begitu diminta lagi.
+    #[cfg_attr(not(unix), allow(dead_code))]
+    pub fn basikan(self: &Rc<Self>) { self.usang_sampai.set(kini()); self.catat_tanda(); }
+    /// Aplikasi sudah mengubah isinya, jadi simpanan lama tidak boleh lagi disajikan kecuali darurat.
+    #[cfg_attr(not(unix), allow(dead_code))]
+    pub fn hanguskan(self: &Rc<Self>) { self.hangus_sampai.set(kini()); self.catat_tanda(); }
+    /// Kedua batas itu harus bertahan setelah pelayan dinyalakan ulang, karena halaman lamanya pun masih ada di disk.
+    fn catat_tanda(self: &Rc<Self>) {
+        let t = self.clone();
+        spawn_local(async move {
+            let _satu = t.penulis.acquire().await;
+            let (p, isi) = (t.dir.join("tanda"), format!("{} {}", t.usang_sampai.get(), t.hangus_sampai.get()));
+            let _ = spawn_blocking(move || fs::write(p, isi)).await;
+        });
+    }
+    /// Menulis versi yang ditahan di RAM kalau tulisan terakhirnya sudah lewat 15 menit. Dipanggil berkala.
+    pub fn lunasi(self: &Rc<Self>) {
+        let t = kini();
+        let siap: Vec<u128> = { let x = self.indeks.borrow(); self.panas.borrow().keys().filter(|s| x.get(s).is_none_or(|c| t.saturating_sub(c.tulis) >= TUNDA_TULIS)).copied().collect() };
+        for s in siap { if let Some(c) = self.indeks.borrow_mut().get_mut(&s) { c.tulis = t; } self.tuliskan(s); }
+    }
+
+    pub fn taruh(self: &Rc<Self>, k: &Kunci, isi: Isi) -> Rc<Isi> {
+        let isi = Rc::new(isi);
+        let ukuran = isi.badan.len() as u32;
+        let tahan = {
+            let mut x = self.indeks.borrow_mut();
+            let c = x.entry(k.sidik).or_insert(Catatan { waktu: 0, pakai: 0, tulis: 0, ukuran: 0, antre: false });
+            self.total.set((self.total.get() + ukuran as u64).saturating_sub(c.ukuran as u64));
+            (c.waktu, c.pakai, c.ukuran, c.antre) = (isi.waktu, isi.waktu, ukuran, false);
+            let tahan = c.tulis > 0 && isi.waktu.saturating_sub(c.tulis) < TUNDA_TULIS;
+            if !tahan { c.tulis = isi.waktu; }
+            tahan
+        };
+        self.keluar_panas(k.sidik);
+        // Selama belum tertulis, isinya tetap di RAM supaya permintaan berikutnya tidak perlu menyusun lagi.
+        self.besar_panas.set(self.besar_panas.get() + ukuran as usize);
+        self.panas.borrow_mut().insert(k.sidik, (k.teks.clone(), isi.clone()));
+        if !tahan { self.tuliskan(k.sidik); }
+        while self.besar_panas.get() > BATAS_PANAS {
+            let tertua = { let x = self.indeks.borrow(); self.panas.borrow().keys().filter(|s| **s != k.sidik).min_by_key(|s| x.get(s).map_or(0, |c| c.pakai)).copied() };
+            let Some(s) = tertua else { break };
+            if let Some(c) = self.indeks.borrow_mut().get_mut(&s) { c.tulis = kini(); }
+            self.tuliskan(s);
+            self.keluar_panas(s);
+        }
+        self.rapikan();
+        isi
+    }
+    pub fn hapus(&self, s: u128) {
+        self.lupakan(s);
+        self.keluar_panas(s);
+        let p = letak(&self.dir, s);
+        spawn_blocking(move || { let _ = fs::remove_file(p); });
+    }
+    fn keluar_panas(&self, s: u128) { if let Some((_, i)) = self.panas.borrow_mut().remove(&s) { self.besar_panas.set(self.besar_panas.get().saturating_sub(i.badan.len())); } }
+
+    fn tuliskan(self: &Rc<Self>, s: u128) {
+        let Some((teks, isi)) = self.panas.borrow().get(&s).cloned() else { return };
+        let (t, p) = (self.clone(), letak(&self.dir, s));
+        spawn_local(async move {
+            let _satu = t.penulis.acquire().await;
+            let (k, b) = (kepala(&teks, &isi), isi.badan.clone());
+            let n = (k.len() + b.len()) as u64;
+            match spawn_blocking(move || tulis(&p, &k, &b)).await {
+                Ok(Ok(())) => t.ditulis.set(t.ditulis.get() + n),
+                Ok(Err(e)) => {
+                    // disk penuh bisa membuat setiap tulisan gagal, jadi dicatat paling sering semenit sekali
+                    if kini() >= t.keluh.get() { t.keluh.set(kini() + 60); eprintln!("simpanan tidak bisa ditulis: {e}"); }
+                    t.lupakan(s);
+                }
+                Err(_) => {}
+            }
+            // yang di RAM dilepas, kecuali sudah diganti versi yang lebih baru
+            let sama = t.panas.borrow().get(&s).is_some_and(|(_, i)| Rc::ptr_eq(i, &isi));
+            if sama { t.keluar_panas(s); }
+        });
+    }
+    /// Membuang yang paling lama tidak dipakai kalau simpanan melewati batas.
+    fn rapikan(self: &Rc<Self>) {
+        if !self.lengkap.get() || self.total.get() <= self.batas { return; }
+        let mut semua: Vec<_> = self.indeks.borrow().iter().map(|(k, c)| (c.pakai, *k)).collect();
+        semua.sort_unstable();
+        let mut buang = vec![];
+        for (_, s) in semua {
+            if self.total.get() <= self.batas / 10 * 9 { break; }
+            self.lupakan(s);
+            self.keluar_panas(s);
+            buang.push(letak(&self.dir, s));
+        }
+        spawn_blocking(move || for p in buang { let _ = fs::remove_file(p); });
+    }
+}
+
+fn pindai(dir: &Path) -> Vec<(u128, u32, u32)> {
+    let mut h = vec![];
+    for a in fs::read_dir(dir).into_iter().flatten().flatten() {
+        let depan = a.file_name().to_string_lossy().into_owned();
+        // folder lain, seperti `kode`, bukan milik simpanan
+        if depan.len() != 2 { continue; }
+        for b in fs::read_dir(a.path()).into_iter().flatten().flatten() {
+            let belakang = b.file_name().to_string_lossy().into_owned();
+            match (u128::from_str_radix(&format!("{depan}{belakang}"), 16), b.metadata()) {
+                (Ok(k), Ok(m)) if belakang.len() == 30 => h.push((k, m.len() as u32, m.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs() as u32))),
+                // sisa tulisan yang terputus
+                _ => { let _ = fs::remove_file(b.path()); }
+            }
+        }
+    }
+    h
+}
+
+#[cfg(test)]
+mod uji {
+    use super::*;
+    use crate::kunci::Ragam;
+    fn contoh(isi: &str, waktu: u32) -> Isi { Isi { status: 200, tajuk: vec![(HeaderName::from_static("content-type"), HeaderValue::from_static("text/html; charset=utf-8")), (HeaderName::from_static("link"), HeaderValue::from_static("</a: b>; rel=preload"))], badan: Bytes::from(isi.to_owned()), gzip: false, tanpa_kueri: true, waktu, segar: 60, basi: 100, etag: 0xabc } }
+    fn folder(n: &str) -> PathBuf { let d = std::env::temp_dir().join(format!("azzuranext-uji-{}-{n}", std::process::id())); let _ = fs::remove_dir_all(&d); d }
+    fn k(j: &str) -> Kunci { Kunci::baru(j, None, &Ragam::Halaman, "") }
+    fn jalankan<F: Future>(f: F) -> F::Output { tokio::task::LocalSet::new().block_on(&tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap(), f) }
+    async fn sampai(mut f: impl FnMut() -> bool) { for _ in 0..400 { if f() { return; } tokio::time::sleep(std::time::Duration::from_millis(5)).await; } panic!("terlalu lama") }
+
+    #[test]
+    fn berkas_bolak_balik() {
+        let i = contoh("halo", 5);
+        let mut b = kepala("H|/a/", &i); b.extend_from_slice(&i.badan);
+        assert_eq!(urai(b.clone(), "H|/a/"), Some(i));
+        assert_eq!(urai(b.clone(), "H|/b/"), None, "kunci lain");
+        for n in [0, 3, 11, 20, b.len() - 1] { assert_eq!(urai(b[..n].to_vec(), "H|/a/"), None, "terpotong di {n}"); }
+        b.push(0);
+        assert_eq!(urai(b, "H|/a/"), None, "kelebihan");
+    }
+    #[test]
+    fn simpan_ambil_dan_muat_ulang() {
+        let d = folder("muat");
+        jalankan(async {
+            let s = Simpanan::buka(&d, "build-1", 1 << 20).unwrap();
+            sampai(|| s.lengkap.get()).await;
+            assert!(s.ambil(&k("/a/")).await.is_none());
+            s.taruh(&k("/a/"), contoh("satu", kini()));
+            assert_eq!(s.ambil(&k("/a/")).await.unwrap().isi.badan, "satu");
+            sampai(|| s.panas.borrow().is_empty()).await;
+            assert_eq!(s.ambil(&k("/a/")).await.unwrap().isi.badan, "satu", "dari disk");
+            // penyegaran dalam 15 menit ditahan di RAM, tidak ditulis lagi
+            let n = s.ditulis.get();
+            s.taruh(&k("/a/"), contoh("dua", kini()));
+            tokio::time::sleep(std::time::Duration::from_millis(40)).await;
+            assert_eq!((s.ambil(&k("/a/")).await.unwrap().isi.badan.clone(), s.ditulis.get()), (Bytes::from("dua"), n));
+            assert!(s.antrekan(k("/a/").sidik) && !s.antrekan(k("/a/").sidik) && !s.antrekan(k("/x/").sidik));
+            s.masih_sama(k("/a/").sidik);
+            assert!(s.antrekan(k("/a/").sidik));
+            fs::create_dir(s.folder().join("kode")).unwrap();
+            fs::write(s.folder().join("kode/x"), "x").unwrap();
+            s.hanguskan();
+            sampai(|| fs::read_to_string(s.folder().join("tanda")).is_ok_and(|x| x.len() > 5)).await;
+        });
+        jalankan(async {
+            let s = Simpanan::buka(&d, "build-1", 1 << 20).unwrap();
+            let x = s.ambil(&k("/a/")).await.unwrap();
+            assert_eq!(x.isi.badan, "satu", "sebelum pemindaian selesai pun ketemu");
+            assert!(x.hangus && !x.usang, "tanda hangus bertahan setelah dinyalakan ulang");
+            sampai(|| s.lengkap.get()).await;
+            assert_eq!(s.jumlah().0, 1);
+            assert!(s.folder().join("kode/x").exists(), "folder lain tidak disentuh");
+        });
+        jalankan(async {
+            let s = Simpanan::buka(&d, "build-2", 1 << 20).unwrap();
+            sampai(|| s.lengkap.get()).await;
+            assert!(s.ambil(&k("/a/")).await.is_none(), "build baru mulai dari kosong");
+            assert_eq!(fs::read_dir(&d).unwrap().count(), 1, "folder build lama dibuang");
+        });
+        let _ = fs::remove_dir_all(&d);
+    }
+    #[test]
+    fn batas_ukuran() {
+        let d = folder("batas");
+        jalankan(async {
+            let s = Simpanan::buka(&d, "b", 10_000).unwrap();
+            sampai(|| s.lengkap.get()).await;
+            for n in 0..30 { let mut i = contoh(&"x".repeat(1000), kini() - 1000 + n); i.etag = n as u64; s.taruh(&k(&format!("/{n}/")), i); }
+            sampai(|| s.panas.borrow().is_empty()).await;
+            assert!(s.jumlah().1 <= 10_000, "{:?}", s.jumlah());
+            assert!(s.ambil(&k("/0/")).await.is_none() && s.ambil(&k("/29/")).await.is_some());
+        });
+        let _ = fs::remove_dir_all(&d);
+    }
+}

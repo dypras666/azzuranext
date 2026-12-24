@@ -1,0 +1,130 @@
+//! Kunci simpanan: alamat ditambah ragam jawabannya (HTML, RSC, atau gambar).
+use hyper::{HeaderMap, header::{ACCEPT, HeaderName, HeaderValue}};
+use ring::digest::{SHA256, digest};
+
+pub const RSC: HeaderName = HeaderName::from_static("rsc");
+pub const PREFETCH: HeaderName = HeaderName::from_static("next-router-prefetch");
+pub const SEGMEN: HeaderName = HeaderName::from_static("next-router-segment-prefetch");
+pub const POHON: HeaderName = HeaderName::from_static("next-router-state-tree");
+pub const ASAL_HALAMAN: HeaderName = HeaderName::from_static("next-url");
+
+pub const PISAH: char = '\u{1}';
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Ragam {
+    Halaman,
+    Rsc { prefetch: Option<HeaderValue>, segmen: Option<HeaderValue>, pohon: Option<HeaderValue> },
+    /// Format gambar yang sanggup dibuka peminta, sesuai urutan di next.config.
+    Gambar(String),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Kunci { pub teks: String, pub sidik: u128 }
+
+impl Kunci {
+    pub fn baru(jalur: &str, kueri: Option<&str>, ragam: &Ragam, host: &str) -> Kunci {
+        // Dipisah dengan karakter yang tidak mungkin ada di alamat maupun tajuk, supaya peminta tidak bisa meniru kunci milik halaman lain.
+        let r = match ragam {
+            Ragam::Halaman => "H".to_owned(),
+            Ragam::Gambar(f) => format!("G{PISAH}{f}"),
+            Ragam::Rsc { prefetch, segmen, pohon } => {
+                let t = |v: &Option<HeaderValue>| v.as_ref().map(|v| String::from_utf8_lossy(v.as_bytes()).into_owned()).unwrap_or("-".into());
+                // pohon rute bisa panjang, cukup sidiknya
+                let p = pohon.as_ref().map(|v| format!("{:032x}", sidik(v.as_bytes()))).unwrap_or("-".into());
+                format!("R{PISAH}{}{PISAH}{}{PISAH}{p}", t(prefetch), t(segmen))
+            }
+        };
+        let teks = match kueri { Some(k) => format!("{r}{PISAH}{host}{PISAH}{jalur}?{k}"), None => format!("{r}{PISAH}{host}{PISAH}{jalur}") };
+        Kunci { sidik: sidik(teks.as_bytes()), teks }
+    }
+}
+
+pub fn sidik(b: &[u8]) -> u128 { u128::from_be_bytes(digest(&SHA256, b).as_ref()[..16].try_into().unwrap_or([0; 16])) }
+
+/// Penanda `_rsc` yang dihitung klien Next dari tajuknya: SHA-256 dipotong 96 bit, ditulis base64url.
+/// Tajuk yang tidak ada dihitung sebagai "0". Hasil kosong berarti tidak ada tajuk sama sekali.
+pub fn penanda_rsc(t: &HeaderMap) -> String {
+    match bahan_penanda(t) { Some(b) => base64url(&digest(&SHA256, &b).as_ref()[..12]), None => String::new() }
+}
+fn bahan_penanda(t: &HeaderMap) -> Option<Vec<u8>> {
+    // Next hanya mengenal nilai "1" dan "2" untuk prefetch, selain itu dianggap tidak ada
+    let p = t.get(PREFETCH).filter(|v| *v == "1" || *v == "2").map(|v| v.as_bytes());
+    let lain = [t.get(SEGMEN), t.get(POHON), t.get(ASAL_HALAMAN)];
+    if p.is_none() && lain.iter().all(Option::is_none) { return None; }
+    let mut b = p.unwrap_or(b"0").to_vec();
+    for v in lain { b.push(b','); b.extend_from_slice(v.map(|v| v.as_bytes()).unwrap_or(b"0")); }
+    Some(b)
+}
+/// Bentuk lama (djb2 basis 36, 5 huruf) masih diterima Next untuk klien tanpa konteks aman.
+fn penanda_lama(t: &HeaderMap) -> String {
+    let Some(b) = bahan_penanda(t) else { return String::new() };
+    let mut n = b.iter().fold(5381u32, |h, c| h.wrapping_mul(33).wrapping_add(*c as u32));
+    let mut s = vec![];
+    loop { s.push(b"0123456789abcdefghijklmnopqrstuvwxyz"[(n % 36) as usize]); n /= 36; if n == 0 { break; } }
+    s.iter().rev().take(5).map(|c| *c as char).collect()
+}
+/// Permintaan RSC yang penandanya tidak cocok akan di-redirect Next, jadi tidak boleh dijawab dari simpanan.
+pub fn penanda_cocok(t: &HeaderMap, rsc: Option<&str>) -> bool { rsc.is_some_and(|r| r == penanda_rsc(t) || r == penanda_lama(t)) }
+
+fn base64url(b: &[u8]) -> String {
+    const H: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    let mut s = String::with_capacity(b.len() * 4 / 3 + 3);
+    for c in b.chunks(3) {
+        let n = (c[0] as u32) << 16 | (*c.get(1).unwrap_or(&0) as u32) << 8 | *c.get(2).unwrap_or(&0) as u32;
+        for i in 0..=c.len() { s.push(H[(n >> (18 - 6 * i) & 63) as usize] as char); }
+    }
+    s
+}
+
+/// Ragam dari tajuk permintaan. `format` adalah daftar format gambar di next.config.
+pub fn ragam(t: &HeaderMap, gambar: bool, format: &[String]) -> Ragam {
+    if gambar {
+        let a = t.get(ACCEPT).and_then(|v| v.to_str().ok()).unwrap_or("");
+        return Ragam::Gambar(format.iter().filter(|f| a.contains(f.as_str())).cloned().collect::<Vec<_>>().join(","));
+    }
+    if t.get(RSC).is_none_or(|v| v != "1") { return Ragam::Halaman; }
+    Ragam::Rsc { prefetch: t.get(PREFETCH).cloned(), segmen: t.get(SEGMEN).cloned(), pohon: t.get(POHON).cloned() }
+}
+
+pub fn bot(ua: &str) -> bool {
+    let u = ua.to_ascii_lowercase();
+    u.is_empty() || ["bot", "crawl", "spider", "slurp", "externalhit", "externalagent", "preview", "python", "curl/", "wget", "go-http", "java/", "okhttp", "scrapy", "headless", "feed", "monitor", "lighthouse", "archiver"].iter().any(|k| u.contains(k))
+}
+
+#[cfg(test)]
+mod uji {
+    use super::*;
+    fn t(isi: &[(&'static str, &'static str)]) -> HeaderMap { isi.iter().map(|(k, v)| (HeaderName::from_static(k), HeaderValue::from_static(v))).collect() }
+    #[test]
+    fn penanda() {
+        assert_eq!(penanda_rsc(&t(&[("rsc", "1")])), "");
+        // nilai asli dari browser yang membuka situs Next.js 16.5
+        let asli = |s: &'static str| t(&[("rsc", "1"), ("next-router-prefetch", "1"), ("next-router-segment-prefetch", s), ("next-url", "/category/pesawaran")]);
+        for (s, h) in [("/_tree", "IvzWVKE77vVaLxp3"), ("/_index", "SF-OO3yfkQUuyB10"), ("/__PAGE__", "9Vk-MfAb0v8fl2m5")] { assert_eq!(penanda_rsc(&asli(s)), h); }
+        let a = asli("/_tree");
+        assert!(penanda_cocok(&a, Some(&penanda_rsc(&a))) && penanda_cocok(&a, Some(&penanda_lama(&a))));
+        assert!(!penanda_cocok(&a, Some("salah")) && !penanda_cocok(&a, None));
+        // nilai prefetch yang tidak dikenal dihitung 0
+        assert_eq!(bahan_penanda(&t(&[("next-router-prefetch", "9"), ("next-url", "/")])).unwrap(), b"0,0,0,/");
+    }
+    #[test]
+    fn base64() { for (a, b) in [("", ""), ("f", "Zg"), ("fo", "Zm8"), ("foo", "Zm9v"), ("\u{3ff}\u{3ff}", "z7_Pvw")] { assert_eq!(base64url(a.as_bytes()), b); } }
+    #[test]
+    fn ragam_dan_kunci() {
+        let f = vec!["image/avif".to_owned(), "image/webp".to_owned()];
+        assert_eq!(ragam(&t(&[("accept", "image/webp,*/*")]), true, &f), Ragam::Gambar("image/webp".into()));
+        assert_eq!(ragam(&t(&[("accept", "text/html")]), false, &f), Ragam::Halaman);
+        let r1 = ragam(&t(&[("rsc", "1"), ("next-router-prefetch", "1")]), false, &f);
+        let r2 = ragam(&t(&[("rsc", "1")]), false, &f);
+        let k = |r: &Ragam, q| Kunci::baru("/a/", q, r, "").sidik;
+        assert!(k(&r1, None) != k(&r2, None) && k(&r1, None) != k(&Ragam::Halaman, None) && k(&r1, None) != k(&r1, Some("page=2")));
+        assert_eq!(k(&r1, None), k(&r1, None));
+        let h = |host: &str, j: &str| Kunci::baru(j, None, &Ragam::Halaman, host).sidik;
+        assert!(h("contoh.id/a", "/b/") != h("contoh.id", "/a/b/"), "host tidak bisa menyamar jadi jalur");
+    }
+    #[test]
+    fn kenal_bot() {
+        assert!(bot("Mozilla/5.0 (compatible; Googlebot/2.1)") && bot("facebookexternalhit/1.1") && bot(""));
+        assert!(!bot("Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/140.0 Mobile Safari/537.36"));
+    }
+}
