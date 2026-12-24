@@ -14,7 +14,7 @@ RAM adalah memori anonim seluruh proses di layanan itu (Rust dan Node). CPU dala
 
 ## Uji kebenaran
 
-- 20 uji unit dan 40 uji dari luar lulus di STB, diulang empat kali berturut-turut. Di Windows 37 uji dari luar, karena tiga sisanya memakai sinyal Linux.
+- 20 uji unit dan 40 uji dari luar lulus di STB, diulang empat kali berturut-turut. Di Windows 37 uji dari luar, karena tiga sisanya memakai sinyal Linux. Uji yang sama dijalankan GitHub di mesin arm64 setiap ada perubahan.
 - 45 alamat dibandingkan dengan Node saja: kode statusnya sama semua. 24 jawaban sama persis per byte, 21 lainnya hanya berbeda urutan tag, penanda susunan, atau cap waktu.
 - 24 permintaan RSC dari browser sungguhan semuanya diterima dan tersimpan.
 
@@ -57,6 +57,19 @@ Selisihnya kecil di tabel pertama karena 342 dari 521 permintaan memang harus di
 | Waktu tunggu: median / p95 | 513 / 1.374 ms | 15 / 30 ms |
 
 Menyusun satu artikel baru tetap sekitar 400 ms CPU, karena itu pekerjaan Node.
+
+## Dipasang di situs hidup
+
+Situs yang sama, trafik asli, malam yang sama. Trafiknya tidak persis sama di kedua waktu, jadi ini gambaran saja.
+
+| | Node saja (107 menit) | azzuranext (10 menit pertama) |
+|---|---|---|
+| CPU rata-rata | 24% | 21% |
+| RAM | 164 MB sesaat sebelum diganti | rata-rata 90 MB, puncak 117 MB |
+| Tulisan ke microSD tiap 10 menit | 60 MB | 10 MB |
+| Gagal | tidak dicatat | 0 dari 470 permintaan |
+
+CPU baru turun sedikit karena simpanannya masih hampir kosong: 325 dari 470 permintaan itu halaman yang harus disusun dulu. Bandingkan dengan tabel "simpanan sudah terisi" di atas.
 
 ## Setelan RAM untuk Node
 

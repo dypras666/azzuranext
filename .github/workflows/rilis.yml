@@ -101,4 +101,11 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           (cd dist && sha256sum --check --strict SHA256SUMS)
-          gh release create "$GITHUB_REF_NAME" dist/* --title "azzuranext $GITHUB_REF_NAME" --notes-from-tag --verify-tag
+          # Catatan rilis diambil dari pesan tag, tanpa baris judulnya. Tag tanpa pesan memakai catatan buatan GitHub.
+          read -r jenis sha < <(gh api "repos/$GH_REPO/git/ref/tags/$GITHUB_REF_NAME" --jq '.object.type + " " + .object.sha')
+          catatan=(--generate-notes)
+          if [ "$jenis" = tag ]; then
+            gh api "repos/$GH_REPO/git/tags/$sha" --jq '.message | split("\n") | .[2:] | join("\n")' >catatan.md
+            catatan=(--notes-file catatan.md)
+          fi
+          gh release create "$GITHUB_REF_NAME" dist/* --title "azzuranext $GITHUB_REF_NAME" --verify-tag "${catatan[@]}"
