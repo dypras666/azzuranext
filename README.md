@@ -1,5 +1,7 @@
 # azzuranext
 
+[![Uji dan rilis](https://github.com/dypras666/azzuranext/actions/workflows/rilis.yml/badge.svg)](https://github.com/dypras666/azzuranext/actions/workflows/rilis.yml)
+
 Pelayan untuk Next.js (`output: 'standalone'`) yang dibuat untuk STB arm64 dengan RAM kecil dan kartu microSD.
 
 Rust melayani semua pengunjung. Node hanya dibangunkan saat ada halaman yang benar-benar harus disusun, dan ditidurkan lagi saat sepi.
@@ -17,6 +19,19 @@ Setiap permintaan dijawab dari tempat pertama yang bisa:
 Halaman yang basi tetap langsung dikirim, lalu disusun ulang di belakang. Kalau Node atau API gagal, salinan lama dipertahankan.
 
 Next.js tidak lagi menulis simpanannya sendiri ke disk. `revalidateTag` dan `revalidatePath` di aplikasi tetap berfungsi.
+
+## Pasang
+
+Biner untuk Linux arm64 ada di [halaman rilis](https://github.com/dypras666/azzuranext/releases). Tidak butuh pustaka tambahan, cukup Node di mesin yang sama (diuji dengan Node 24).
+
+```sh
+curl -fLO https://github.com/dypras666/azzuranext/releases/latest/download/azzuranext-linux-arm64
+curl -fLO https://github.com/dypras666/azzuranext/releases/latest/download/SHA256SUMS
+sha256sum --check --ignore-missing SHA256SUMS
+sudo install -m 755 azzuranext-linux-arm64 /usr/local/bin/azzuranext
+```
+
+Binernya butuh CPU dengan instruksi AES, SHA-2, dan CRC, seperti Cortex-A53 di STB Amlogic S905X. Raspberry Pi 4 tidak punya AES dan SHA-2, jadi di sana harus dibangun sendiri.
 
 ## Menjalankan
 
@@ -100,7 +115,7 @@ Tajuk `x-dari` di jawaban menyebut asalnya: `berkas`, `alih` (redirect garis mir
 
 ## Membangun dan menguji
 
-`sh bangun.sh` membuat biner arm64 dan menjalankan semua uji. Binernya dibidik ke Cortex-A53 dan memakai instruksi AES, SHA-2, dan CRC milik CPU itu. Untuk CPU lain, ubah `.cargo/config.toml`. Uji dari luar memakai Next.js tiruan di `uji/`, dan bisa dijalankan juga di STB:
+`sh bangun.sh` membuat biner arm64 dan menjalankan semua uji. Binernya dibidik ke Cortex-A53 dan memakai instruksi AES, SHA-2, dan CRC milik CPU itu. Untuk CPU lain, ubah `.cargo/config.toml`. Uji dari luar memakai Next.js tiruan di `uji/`, dijalankan GitHub di mesin arm64 setiap ada perubahan, dan bisa dijalankan juga di STB:
 
 ```sh
 node uji/uji.mjs ./azzuranext
