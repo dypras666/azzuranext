@@ -76,7 +76,7 @@ Diukur di STB Amlogic S905X (4 inti Cortex-A53, RAM 2 GB, Armbian dari microSD) 
 
 Kalau Node sedang tidur, halaman yang belum tersimpan butuh sekitar 5 detik karena Node harus bangun dulu.
 
-Angka lengkap dan cara mengukurnya ada di [uji/hasil.md](uji/hasil.md).
+Angka lengkapnya ada di [uji/hasil.md](uji/hasil.md).
 
 ## Setelan (`azzuranext.json`, boleh tidak ada)
 
