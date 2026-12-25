@@ -34,13 +34,25 @@ process.on('exit', (k) => { if (k !== 1) catat(); });
 async function nyalakan() {
   for (const m of JSON.parse(process.env.AZN_SEBELUM || '[]')) await import(m.startsWith('file:') ? m : pathToFileURL(path.resolve(akar, m)).href);
   // Halaman yang disusun selagi server data gagal ditandai, supaya tidak menggantikan salinan yang bagus.
-  let gagal = 0;
+  // Next menyusun satu kali untuk semua yang meminta halaman yang sama, jadi yang datang belakangan mewarisi tandanya.
+  const jalan = new Set(), ada = (r, f) => { for (const x of r) if (f(x)) return true; return false; };
+  let akhir = -Infinity;
+  const gagal = () => { akhir = performance.now(); for (const r of jalan) r.aznRagu = true; };
+  globalThis.__aznJalan = { ada: (f) => ada(jalan, f), ragu: () => performance.now() - akhir < 5000 || ada(jalan, (r) => r.aznRagu) };
   const ambil = globalThis.fetch, { emit } = http.Server.prototype, { writeHead } = http.ServerResponse.prototype;
   globalThis.fetch = async (...a) => {
-    try { const r = await ambil(...a); if (r.status >= 500 || r.status === 429) gagal++; return r; } catch (e) { gagal++; throw e; }
+    try { const r = await ambil(...a); if (r.status >= 500 || r.status === 429) gagal(); return r; } catch (e) { gagal(); throw e; }
   };
-  http.Server.prototype.emit = function (nama, q, r) { if (nama === 'request') r.gagalAwal = gagal; return emit.apply(this, arguments); };
-  http.ServerResponse.prototype.writeHead = function (...a) { if (this.gagalAwal !== undefined && this.gagalAwal !== gagal && !this.headersSent) this.setHeader('x-azn-ragu', '1'); return writeHead.apply(this, a); };
+  http.Server.prototype.emit = function (nama, q, r) {
+    if (nama === 'request') {
+      r.aznJalur = q.url.split('?', 1)[0];
+      r.aznRagu = ada(jalan, (x) => x.aznRagu && x.aznJalur === r.aznJalur);
+      jalan.add(r);
+      r.once('close', () => jalan.delete(r));
+    }
+    return emit.apply(this, arguments);
+  };
+  http.ServerResponse.prototype.writeHead = function (...a) { if (this.aznRagu && !this.headersSent) this.setHeader('x-azn-ragu', '1'); return writeHead.apply(this, a); };
   process.env.__NEXT_PRIVATE_STANDALONE_CONFIG = JSON.stringify(atur);
   pangkal.require('next');
   const { startServer } = pangkal.require(MULAI);

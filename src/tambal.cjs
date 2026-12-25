@@ -8,6 +8,7 @@ const { crc32 } = require('node:zlib');
 const { readFileSync } = require('node:fs');
 const lewati = new Set((process.env.AZN_TANPA || '').split(','));
 const siap = {};
+const sha256 = (s) => createHash('sha256').update(s).digest('hex');
 /** Modul server.js, tempat Next.js diminta. */
 let pangkal;
 /** Ingatan kecil untuk fungsi satu argumen. Yang terlama dibuang kalau penuh. */
@@ -201,7 +202,8 @@ function pasang(isi, berkas) {
 exports.tambal = (p) => {
   if (!p) return { versi: 'polos', pasang: (isi) => [isi, []], sudah() {} };
   pangkal = p;
-  globalThis.__azn = { siap, tunda, Wadah, susun, sekali, jawab, hafal, sidik: hafal((s) => createHash('sha256').update(s).digest('hex'), 128) };
+  const pendek = hafal(sha256, 128); // kunci yang panjang memuat badan permintaannya, jadi tidak ditahan di RAM
+  globalThis.__azn = { siap, tunda, Wadah, susun, sekali, jawab, hafal, sidik: (s) => (s.length > 2048 ? sha256 : pendek)(s) };
   return { versi: crc32(readFileSync(__filename)) + ' ' + [...lewati], pasang, sudah };
 };
 

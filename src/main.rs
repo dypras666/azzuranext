@@ -29,8 +29,8 @@ fn main() -> ExitCode {
     let folder = std::env::args().nth(1).unwrap_or(".".into());
     if folder == "--versi" { println!("azzuranext {}", env!("CARGO_PKG_VERSION")); return ExitCode::SUCCESS; }
     let hasil = atur::Atur::baca(Path::new(&folder)).and_then(|a| {
-        // Satu utas untuk semua urusan jaringan. Utas tambahan hanya ada sebentar untuk disk dan gzip.
-        let r = tokio::runtime::Builder::new_current_thread().enable_all().max_blocking_threads(4).thread_stack_size(256 * 1024).thread_keep_alive(Duration::from_secs(5)).build().map_err(|e| e.to_string())?;
+        // Satu utas untuk semua urusan jaringan. Utas tambahan hanya ada sebentar untuk disk, gzip, foto, dan DNS.
+        let r = tokio::runtime::Builder::new_current_thread().enable_all().max_blocking_threads(8).thread_stack_size(256 * 1024).thread_keep_alive(Duration::from_secs(5)).build().map_err(|e| e.to_string())?;
         LocalSet::new().block_on(&r, jalan(a))
     });
     match hasil {

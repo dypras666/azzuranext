@@ -15,6 +15,13 @@ pub fn buka_persen(s: &str) -> Option<String> {
     String::from_utf8(h).ok()
 }
 
+/// Ada ruas `.` atau `..`, juga yang disamarkan dengan %2e, %2f, atau garis miring terbalik.
+pub fn naik(s: &str) -> bool {
+    if !s.contains('.') && !s.contains('%') { return false; }
+    let s = s.to_ascii_lowercase().replace("%2e", ".").replace("%2f", "/").replace("%5c", "/").replace('\\', "/");
+    s.split('/').any(|r| r == "." || r == "..")
+}
+
 fn sederhana(s: &str, tambahan: &[u8]) -> bool { s.bytes().all(|c| c.is_ascii_alphanumeric() || b"-_.~".contains(&c) || tambahan.contains(&c)) }
 
 /// Next menulis ulang kueri saat redirect. Hanya bentuk `a=b&c=d` biasa yang pasti tidak berubah.
@@ -71,6 +78,11 @@ mod uji {
         assert_eq!(buka_persen("/a%20b").as_deref(), Some("/a b"));
         assert_eq!(buka_persen("/%5Bslug%5D").as_deref(), Some("/[slug]"));
         for x in ["/%", "/%2", "/%zz", "/%ff"] { assert_eq!(buka_persen(x), None, "{x}"); }
+    }
+    #[test]
+    fn ruas_naik() {
+        for x in ["/../a", "..", "a/..", "a/./b", "/%2e%2E/a", "a%2F..%2fb", "a\\..\\b", "a%5c%2e.%5Cb", "."] { assert!(naik(x), "{x}"); }
+        for x in ["", "a/b.jpg", "a..b/c", ".../a", "a/.env", "%2e%2ea", "2020/08/foto%20a.jpg"] { assert!(!naik(x), "{x}"); }
     }
     #[test]
     fn redirect_garis_miring() {

@@ -1,5 +1,5 @@
 //! Setelan: gabungan `azzuranext.json` (boleh tidak ada), variabel lingkungan, dan berkas hasil build Next.js.
-use crate::{foto, rute::Rute};
+use crate::{foto, rute::{self, Rute}};
 use hyper::header::{HeaderName, HeaderValue};
 use serde_json::Value;
 use std::{collections::HashMap, fs, path::{Path, PathBuf}};
@@ -115,7 +115,9 @@ pub struct Atur {
     /// Next menjawabnya dengan max-age=0, padahal ia sendiri memakai salinan yang sama selama umur itu.
     pub rute: HashMap<String, (u32, u32)>,
     /// Semua rute aplikasi, untuk mengenali halaman ISR dari alamatnya.
-    pub halaman: Vec<Rute>,
+    halaman: Vec<Rute>,
+    /// Jalur yang bisa dialihkan next.config sebelum sampai ke halamannya.
+    alih: Vec<Pola>,
 }
 
 const REDIRECT_BERKAS: &str = r"/:file((?!\.well-known(?:/.*)?)(?:[^/]+/)*[^/]+\.\w+)/";
@@ -159,6 +161,9 @@ impl Atur {
                 syarat.push((a["source"].as_str().map_or_else(Pola::semua, Pola::baca), k));
             }
         }
+        // Aturan bersyarat tidak perlu dicatat: permintaan yang membawa kuncinya sudah dilewatkan ke Node oleh `syarat`. Kecuali syarat host, yang tidak diperiksa di sana.
+        let alih = [&rute["redirects"], &rute["rewrites"], &rute["rewrites"]["beforeFiles"], &rute["rewrites"]["afterFiles"]].iter().flat_map(|v| v.as_array().into_iter().flatten())
+            .filter(|a| a["internal"] != true && !a["has"].as_array().is_some_and(|h| h.iter().any(|h| h["type"] != "host"))).filter_map(|a| a["source"].as_str()).map(Pola::baca).collect();
         let sumber: Vec<&str> = rute["redirects"].as_array().into_iter().flatten().filter(|a| a["internal"] == true).filter_map(|a| a["source"].as_str()).collect();
         let basis = konfig["basePath"].as_str().unwrap_or("").to_owned();
         let garis_miring = konfig["trailingSlash"] == true && basis.is_empty() && konfig["i18n"].is_null() && sumber.contains(&REDIRECT_BERKAS) && sumber.contains(&REDIRECT_HALAMAN);
@@ -179,7 +184,9 @@ impl Atur {
             .map(|(k, v)| (format!("{basis}{k}"), (detik(&v["initialRevalidateSeconds"]), detik(&v["initialExpireSeconds"])))).collect();
 
         // Halaman ISR disebut di prerender-manifest. Rute lain ikut didaftar karena bisa lebih dulu cocok untuk alamat yang sama.
-        let isr: Vec<&str> = [&bawaan["routes"], &bawaan["dynamicRoutes"]].iter().flat_map(|v| v.as_object().into_iter().flatten()).filter(|(_, v)| v["dataRoute"].is_string()).map(|(k, _)| k.as_str()).collect();
+        // Halaman yang hanya sebagian jadi (PPR) ikut disebut di sana, padahal sisanya bergantung pada peminta.
+        let utuh = |v: &Value| v["dataRoute"].is_string() && v["renderingMode"] != "PARTIALLY_STATIC" && v["experimentalPPR"] != true;
+        let isr: Vec<&str> = [&bawaan["routes"], &bawaan["dynamicRoutes"]].iter().flat_map(|v| v.as_object().into_iter().flatten()).filter(|(_, v)| utuh(v)).map(|(k, _)| k.as_str()).collect();
         let lain = [&rute["staticRoutes"], &rute["dynamicRoutes"]];
         let lain = lain.iter().flat_map(|v| v.as_array().into_iter().flatten()).filter_map(|v| v["page"].as_str()).filter(|p| !isr.contains(p));
         let halaman = if konfig["i18n"].is_null() { isr.iter().map(|p| (*p, true)).chain(lain.map(|p| (p, false))).filter_map(|(p, i)| Rute::baca(&format!("{basis}{p}"), i)).collect() } else { vec![] };
@@ -242,9 +249,11 @@ impl Atur {
             gambar_format: daftar(&konfig["images"]["formats"]), foto,
             i18n: !konfig["i18n"].is_null(),
             syarat, pakai_host,
-            tajuk, penengah, rute: rute_berkas, halaman, akar, dist, nama_dist,
+            tajuk, penengah, rute: rute_berkas, halaman, alih, akar, dist, nama_dist,
         })
     }
+    /// Halaman yang pasti ISR, jadi isinya sama untuk semua orang.
+    pub fn isr(&self, jalur: &str) -> bool { rute::isr(&self.halaman, jalur).is_some() && !self.alih.iter().any(|p| p.kena(jalur)) }
     pub fn lewat_penengah(&self, jalur: &str) -> bool { self.penengah.iter().any(|p| p.kena(jalur)) }
     /// Aturan `headers()` di next.config bisa menambah tajuk di jalur ini, jadi berkasnya jangan dilayani langsung.
     pub fn ada_tajuk(&self, jalur: &str) -> bool { self.tajuk.iter().any(|p| p.kena(jalur)) }

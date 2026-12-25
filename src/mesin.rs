@@ -1,6 +1,6 @@
 //! Mengurus proses Node: dinyalakan saat ada halaman yang harus disusun, dimatikan saat sepi, dan diganti kalau RAM-nya membengkak.
 use crate::{angka::{Angka, tambah}, atur::Atur, badan::Badan};
-use hyper::{Method, Request, Response, body::Incoming, client::conn::http1, header::{CONNECTION, HeaderValue}};
+use hyper::{Method, Request, Response, body::{Body, Incoming}, client::conn::http1, header::{CONNECTION, HeaderValue}};
 use hyper_util::rt::TokioIo;
 use std::{cell::{Cell, RefCell}, path::PathBuf, process::Stdio, rc::Rc, sync::Arc, time::{Duration, Instant}};
 use tokio::{net::TcpStream, process::{Child, Command}, sync::{Notify, OwnedSemaphorePermit, Semaphore}, task::spawn_local, time::{sleep, timeout}};
@@ -20,6 +20,8 @@ pub struct Mesin {
     kabar: Notify,
     izin: Arc<Semaphore>,
     izin_bot: Arc<Semaphore>,
+    /// Untuk permintaan yang membawa isi, seperti kiriman formulir. Pengirim yang lambat tidak boleh menghabiskan semua izin.
+    izin_isi: Arc<Semaphore>,
     mengganti: Cell<bool>,
     boleh_ganti: Cell<Instant>,
     gagal: Cell<u32>,
@@ -30,7 +32,8 @@ pub struct Mesin {
 }
 
 /// Dipegang selama satu permintaan ke Node berjalan, termasuk selagi isinya masih mengalir ke peminta.
-pub struct Jaga { hidup: Rc<Hidup>, _izin: OwnedSemaphorePermit, _izin_bot: Option<OwnedSemaphorePermit> }
+/// Izinnya dilepas lebih dulu kalau isinya belum juga habis: yang lama tinggal pembacanya yang lambat, atau alirannya memang tidak berujung.
+pub struct Jaga { hidup: Rc<Hidup>, _izin: Rc<Cell<Vec<OwnedSemaphorePermit>>> }
 impl Drop for Jaga { fn drop(&mut self) { selesai(&self.hidup); } }
 fn selesai(h: &Hidup) { h.jalan.set(h.jalan.get() - 1); h.terakhir.set(Instant::now()); }
 
@@ -42,18 +45,18 @@ fn salin(p: &Request<Badan>) -> Option<Request<Badan>> {
     Some(b)
 }
 /// Err berisi pesannya, dan true kalau penyebabnya kehabisan waktu.
-async fn kirim(h: &Hidup, p: Request<Badan>) -> Result<Response<Incoming>, (String, bool)> {
+async fn kirim(h: &Hidup, p: Request<Badan>, batas: Duration) -> Result<Response<Incoming>, (String, bool)> {
     let s = TcpStream::connect(("127.0.0.1", h.port)).await.map_err(|e| (format!("Node tidak menjawab: {e}"), false))?;
     let _ = s.set_nodelay(true);
     let (mut kirim, sambungan) = http1::Builder::new().max_buf_size(65536).handshake(TokioIo::new(s)).await.map_err(|e| (e.to_string(), false))?;
     spawn_local(async move { let _ = sambungan.await; });
-    timeout(DETIK * 60, kirim.send_request(p)).await.map_err(|_| ("Node terlalu lama menyusun halaman".to_owned(), true))?.map_err(|e| (format!("Node memutus sambungan: {e}"), false))
+    timeout(batas, kirim.send_request(p)).await.map_err(|_| ("Node terlalu lama menyusun halaman".to_owned(), true))?.map_err(|e| (format!("Node memutus sambungan: {e}"), false))
 }
 
 impl Mesin {
     pub fn baru(atur: Rc<Atur>, angka: Rc<Angka>, skrip: PathBuf, kode: PathBuf) -> Rc<Mesin> {
-        let (izin, izin_bot) = (Arc::new(Semaphore::new(atur.serentak)), Arc::new(Semaphore::new(atur.serentak_bot)));
-        Rc::new(Mesin { atur, angka, skrip, kode, keadaan: RefCell::new(Keadaan::Tidur), kabar: Notify::new(), izin, izin_bot, mengganti: Cell::new(false), boleh_ganti: Cell::new(Instant::now()), gagal: Cell::new(0), macet: Cell::new(0), menunggu: Cell::new(0), tutup: Cell::new(false) })
+        let [izin, izin_bot, izin_isi] = [atur.serentak, atur.serentak_bot, (atur.serentak / 2).max(1)].map(|n| Arc::new(Semaphore::new(n)));
+        Rc::new(Mesin { atur, angka, skrip, kode, keadaan: RefCell::new(Keadaan::Tidur), kabar: Notify::new(), izin, izin_bot, izin_isi, mengganti: Cell::new(false), boleh_ganti: Cell::new(Instant::now()), gagal: Cell::new(0), macet: Cell::new(0), menunggu: Cell::new(0), tutup: Cell::new(false) })
     }
     pub fn siap(&self) -> bool { matches!(&*self.keadaan.borrow(), Keadaan::Siap(_)) }
     pub fn keterangan(&self) -> String { match &*self.keadaan.borrow() { Keadaan::Siap(h) => format!("hidup, {} MB", ram(h.pid) / 1024), Keadaan::Tidur => "tidur".into(), Keadaan::Bangun => "sedang bangun".into(), Keadaan::Rusak(_) => "gagal menyala".into() } }
@@ -165,26 +168,32 @@ impl Mesin {
     /// Meneruskan permintaan ke Node. Bot antre di jalur yang lebih sempit supaya pembaca tidak menunggu di belakangnya.
     pub async fn minta(self: &Rc<Self>, mut p: Request<Badan>, bot: bool) -> Result<(Response<Incoming>, Jaga), String> {
         let antre = async |s: &Arc<Semaphore>| timeout(DETIK * 40, s.clone().acquire_owned()).await.ok().and_then(Result::ok).ok_or("antrean ke Node penuh".to_owned());
-        let izin_bot = if bot { Some(antre(&self.izin_bot).await?) } else { None };
-        let izin = antre(&self.izin).await?;
+        let berisi = !p.body().is_end_stream();
+        let mut izin = vec![];
+        for (perlu, s) in [(berisi, &self.izin_isi), (bot, &self.izin_bot), (true, &self.izin)] { if perlu { izin.push(antre(s).await?); } }
         // Sambungan baru setiap kali: di loopback hampir gratis, dan tidak ada sambungan basi saat Node diganti.
         p.headers_mut().insert(CONNECTION, HeaderValue::from_static("close"));
         let mut cadangan = salin(&p);
         let (j, hidup) = loop {
             let hidup = self.bangunkan().await?;
             hidup.jalan.set(hidup.jalan.get() + 1);
-            let hasil = kirim(&hidup, p).await;
+            // jawabannya baru datang setelah seluruh kiriman sampai
+            let hasil = kirim(&hidup, p, DETIK * if berisi { 300 } else { 60 }).await;
             match hasil {
                 Ok(j) => { self.macet.set(0); break (j, hidup); }
                 Err((e, macet)) => {
                     selesai(&hidup);
-                    if macet { self.catat_macet(&hidup); return Err(e); }
+                    // kalau membawa isi, bisa jadi pengirimnya yang lambat dan bukan Node
+                    if macet { if !berisi { self.catat_macet(&hidup); } return Err(e); }
                     // Node bisa saja baru mati. Permintaan tanpa isi aman diulang sekali di Node yang baru.
                     p = match cadangan.take() { Some(x) if self.sudah_ganti(&hidup).await => x, _ => return Err(e) };
                 }
             }
         };
-        Ok((j, Jaga { hidup, _izin: izin, _izin_bot: izin_bot }))
+        let izin = Rc::new(Cell::new(izin));
+        let pinjaman = Rc::downgrade(&izin);
+        spawn_local(async move { sleep(DETIK * 10).await; if let Some(x) = pinjaman.upgrade() { x.take(); } });
+        Ok((j, Jaga { hidup, _izin: izin }))
     }
     async fn sudah_ganti(&self, h: &Rc<Hidup>) -> bool {
         for _ in 0..25 { if !self.ini(h) { return true; } sleep(Duration::from_millis(20)).await; }

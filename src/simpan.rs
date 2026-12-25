@@ -3,7 +3,7 @@
 use crate::{kunci::Kunci, tajuk::RAGU};
 use bytes::Bytes;
 use hyper::header::{HeaderName, HeaderValue};
-use std::{cell::{Cell, RefCell}, collections::{HashMap, HashSet}, fs, io::{self, Read, Write}, path::{Path, PathBuf}, rc::Rc, time::{SystemTime, UNIX_EPOCH}};
+use std::{cell::{Cell, RefCell}, collections::{HashMap, HashSet}, fs, io::{self, Read, Write}, path::{Path, PathBuf}, rc::Rc, time::{Duration, SystemTime, UNIX_EPOCH}};
 use tokio::{sync::Semaphore, task::{spawn_blocking, spawn_local}};
 
 const TUNDA_TULIS: u32 = 900;
@@ -66,6 +66,9 @@ pub struct Simpanan {
     pub ditulis: Cell<u64>,
 }
 
+/// Tempat yang benar-benar terpakai di kartu: berkas sekecil apa pun menghabiskan satu petak 4 KB.
+fn petak(n: u64) -> u32 { u32::try_from(n.div_ceil(4096) * 4096).unwrap_or(u32::MAX) }
+fn ukuran(teks: &str, i: &Isi) -> u32 { petak((80 + teks.len() + i.badan.len() + i.tajuk.iter().map(|(n, v)| n.as_str().len() + v.len() + 3).sum::<usize>()) as u64) }
 fn letak(dir: &Path, s: u128) -> PathBuf { let h = format!("{s:032x}"); dir.join(&h[..2]).join(&h[2..]) }
 
 fn kepala(teks: &str, i: &Isi) -> Vec<u8> {
@@ -110,9 +113,10 @@ fn baca(p: &Path, teks: &str) -> Option<Isi> {
     if i.is_none() { let _ = fs::remove_file(p); }
     i
 }
-fn tulis(p: &Path, kepala: &[u8], badan: &[u8]) -> io::Result<()> {
+/// Jam berkasnya disetel ke `waktu` penyusunannya. Umur isi dibaca dari sana setelah pelayan dinyalakan ulang, padahal tulisannya bisa tertunda.
+fn tulis(p: &Path, kepala: &[u8], badan: &[u8], waktu: u32) -> io::Result<()> {
     let sementara = p.with_extension("tmp");
-    let coba = || -> io::Result<()> { let mut f = fs::File::create(&sementara)?; f.write_all(kepala)?; f.write_all(badan) };
+    let coba = || -> io::Result<()> { let mut f = fs::File::create(&sementara)?; f.write_all(kepala)?; f.write_all(badan)?; let _ = f.set_modified(UNIX_EPOCH + Duration::from_secs(waktu as u64)); Ok(()) };
     if let Err(e) = coba() {
         if e.kind() != io::ErrorKind::NotFound { let _ = fs::remove_file(&sementara); return Err(e); }
         if let Some(d) = p.parent() { fs::create_dir_all(d)?; }
@@ -158,7 +162,7 @@ impl Simpanan {
         let (p, teks) = (letak(&self.dir, k.sidik), k.teks.clone());
         match spawn_blocking(move || baca(&p, &teks)).await.ok().flatten() {
             Some(i) => {
-                let ukuran = i.badan.len() as u32;
+                let ukuran = ukuran(&k.teks, &i);
                 self.indeks.borrow_mut().entry(nomor(k.sidik)).or_insert_with(|| { self.total.set(self.total.get() + ukuran as u64); Catatan { waktu: i.waktu, tulis: i.waktu, ukuran, ..Default::default() } });
                 Some(self.temu(k.sidik, Rc::new(i)))
             }
@@ -182,7 +186,7 @@ impl Simpanan {
     pub async fn wariskan(&self, k: &Kunci) -> bool {
         if !self.ada_lama.get() || self.lengkap.get() && self.ada(k.sidik) { return false; }
         let (dari, ke) = (letak(&self.lama, k.sidik), letak(&self.dir, k.sidik));
-        let pindah = spawn_blocking(move || -> io::Result<u32> { let n = fs::metadata(&dari)?.len() as u32; if let Some(d) = ke.parent() { fs::create_dir_all(d)?; } fs::rename(&dari, &ke)?; Ok(n) }).await;
+        let pindah = spawn_blocking(move || -> io::Result<u32> { let n = petak(fs::metadata(&dari)?.len()); if let Some(d) = ke.parent() { fs::create_dir_all(d)?; } fs::rename(&dari, &ke)?; Ok(n) }).await;
         let Ok(Ok(ukuran)) = pindah else { return false };
         self.indeks.borrow_mut().entry(nomor(k.sidik)).or_insert_with(|| { self.total.set(self.total.get() + ukuran as u64); Catatan { ukuran, tulis: 1, ..Default::default() } });
         true
@@ -236,7 +240,7 @@ impl Simpanan {
 
     pub fn taruh(self: &Rc<Self>, k: &Kunci, isi: Isi) -> Rc<Isi> {
         let isi = Rc::new(isi);
-        let ukuran = isi.badan.len() as u32;
+        let ukuran = ukuran(&k.teks, &isi);
         let tahan = {
             let mut x = self.indeks.borrow_mut();
             let c = x.entry(nomor(k.sidik)).or_default();
@@ -250,7 +254,7 @@ impl Simpanan {
         self.sibuk.borrow_mut().remove(&n);
         self.keluar_panas(n);
         // Selama belum tertulis, isinya tetap di RAM supaya permintaan berikutnya tidak perlu menyusun lagi.
-        self.besar_panas.set(self.besar_panas.get() + ukuran as usize);
+        self.besar_panas.set(self.besar_panas.get() + isi.badan.len());
         self.panas.borrow_mut().insert(n, (k.clone(), isi.clone()));
         if !tahan { self.tuliskan(n); }
         while self.besar_panas.get() > BATAS_PANAS {
@@ -277,13 +281,19 @@ impl Simpanan {
         spawn_local(async move {
             let _satu = t.penulis.acquire().await;
             let (k, b) = (kepala(&teks, &isi), isi.badan.clone());
-            let n = (k.len() + b.len()) as u64;
-            match spawn_blocking(move || tulis(&p, &k, &b)).await {
+            let (n, waktu) = ((k.len() + b.len()) as u64, isi.waktu);
+            match spawn_blocking(move || tulis(&p, &k, &b, waktu)).await {
                 Ok(Ok(())) => t.ditulis.set(t.ditulis.get() + n),
                 Ok(Err(e)) => {
                     // disk penuh bisa membuat setiap tulisan gagal, jadi dicatat paling sering semenit sekali
-                    if kini() >= t.keluh.get() { t.keluh.set(kini() + 60); eprintln!("simpanan tidak bisa ditulis: {e}"); }
-                    t.lupakan(s);
+                    if kini() >= t.keluh.get() {
+                        t.keluh.set(kini() + 60);
+                        eprintln!("simpanan tidak bisa ditulis: {e}");
+                        if e.kind() == io::ErrorKind::StorageFull && t.lengkap.get() { t.susutkan(t.total.get() / 10 * 9); }
+                    }
+                    // Isinya tetap di RAM dan dicoba lagi nanti. Kalau sudah telanjur keluar dari RAM, salinan lama di disk yang berlaku, dengan umurnya sendiri.
+                    if !t.panas.borrow().contains_key(&s) && let Some(c) = t.indeks.borrow_mut().get_mut(&s) { c.waktu = 0; }
+                    return;
                 }
                 Err(_) => {}
             }
@@ -292,14 +302,14 @@ impl Simpanan {
             if sama { t.keluar_panas(s); }
         });
     }
-    /// Membuang yang paling lama tidak dipakai kalau simpanan melewati batas.
-    fn rapikan(self: &Rc<Self>) {
-        if !self.lengkap.get() || self.total.get() <= self.batas { return; }
+    fn rapikan(self: &Rc<Self>) { if self.lengkap.get() && self.total.get() > self.batas { self.susutkan(self.batas / 10 * 9); } }
+    /// Membuang yang paling lama tidak dipakai sampai simpanan tinggal sebesar `sisa`.
+    fn susutkan(self: &Rc<Self>, sisa: u64) {
         let mut semua: Vec<_> = self.indeks.borrow().iter().map(|(k, c)| (c.pakai, *k)).collect();
         semua.sort_unstable();
         let mut buang = HashSet::new();
         for (_, n) in semua {
-            if self.total.get() <= self.batas / 10 * 9 { break; }
+            if self.total.get() <= sisa { break; }
             self.lupakan(n);
             self.keluar_panas(n);
             buang.insert(n);
@@ -358,7 +368,7 @@ fn telusuri(dir: &Path, mut f: impl FnMut(Option<u64>, fs::DirEntry)) {
 fn pindai(dir: &Path) -> Vec<(u64, u32, u32)> {
     let mut h = vec![];
     telusuri(dir, |k, b| match (k, b.metadata()) {
-        (Some(k), Ok(m)) => h.push((k, m.len() as u32, m.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs() as u32))),
+        (Some(k), Ok(m)) => h.push((k, petak(m.len()), m.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs() as u32))),
         _ => { let _ = fs::remove_file(b.path()); }
     });
     h
@@ -461,14 +471,60 @@ mod uji {
         let _ = fs::remove_dir_all(&d);
     }
     #[test]
+    fn gagal_menulis() {
+        let d = folder("gagal");
+        jalankan(async {
+            let s = Simpanan::buka(&d, "b", 1 << 20).unwrap();
+            sampai(|| s.lengkap.get()).await;
+            let (a, b) = (k("/a/"), k("/b/"));
+            s.taruh(&a, contoh("lama", kini() - 2000));
+            sampai(|| s.panas.borrow().is_empty()).await;
+            // berkas dan folder yang menghalangi membuat semua tulisan gagal
+            let p = letak(s.folder(), a.sidik);
+            fs::create_dir(p.with_extension("tmp")).unwrap();
+            fs::write(s.folder().join(&format!("{:032x}", b.sidik)[..2]), "").unwrap();
+            for (k, isi) in [(&a, "baru"), (&b, "baru juga")] { s.taruh(k, contoh(isi, kini())); }
+            sampai(|| s.keluh.get() > 0 && s.penulis.available_permits() == 1).await;
+            tokio::time::sleep(std::time::Duration::from_millis(40)).await;
+            for (k, isi) in [(&a, "baru"), (&b, "baru juga")] { assert_eq!(s.ambil(k).await.unwrap().isi.badan, isi, "tetap di RAM"); }
+            // kalau sudah keluar dari RAM, salinan lama yang dipakai harus dianggap setua aslinya
+            s.tuliskan(nomor(a.sidik));
+            s.keluar_panas(nomor(a.sidik));
+            sampai(|| s.indeks.borrow()[&nomor(a.sidik)].waktu == 0).await;
+            let x = s.ambil(&a).await.unwrap();
+            assert_eq!((x.isi.badan.clone(), x.waktu), (Bytes::from("lama"), x.isi.waktu));
+        });
+        let _ = fs::remove_dir_all(&d);
+    }
+    #[test]
+    fn umur_bertahan_setelah_dinyalakan_ulang() {
+        let (d, t) = (folder("umur"), kini() - 1000);
+        jalankan(async {
+            let s = Simpanan::buka(&d, "b", 1 << 20).unwrap();
+            sampai(|| s.lengkap.get()).await;
+            s.taruh(&k("/a/"), contoh("a", t));
+            sampai(|| s.panas.borrow().is_empty()).await;
+            s.hangus_sampai.set(t);
+            s.catat_tanda();
+            sampai(|| fs::read_to_string(s.folder().join("tanda")).is_ok_and(|x| x.len() > 5)).await;
+        });
+        jalankan(async {
+            let s = Simpanan::buka(&d, "b", 1 << 20).unwrap();
+            sampai(|| s.lengkap.get()).await;
+            let x = s.ambil(&k("/a/")).await.unwrap();
+            assert!(x.waktu == t && x.hangus, "tulisan yang terlambat tidak membuat isi lama tampak baru");
+        });
+        let _ = fs::remove_dir_all(&d);
+    }
+    #[test]
     fn batas_ukuran() {
         let d = folder("batas");
         jalankan(async {
-            let s = Simpanan::buka(&d, "b", 10_000).unwrap();
+            let s = Simpanan::buka(&d, "b", 40_960).unwrap();
             sampai(|| s.lengkap.get()).await;
             for n in 0..30 { let mut i = contoh(&"x".repeat(1000), kini() - 1000 + n); i.etag = n as u64; s.taruh(&k(&format!("/{n}/")), i); }
             sampai(|| s.panas.borrow().is_empty()).await;
-            assert!(s.jumlah().1 <= 10_000, "{:?}", s.jumlah());
+            assert!(s.jumlah().0 <= 10 && s.jumlah().1 == s.jumlah().0 as u64 * 4096, "dihitung per petak 4 KB: {:?}", s.jumlah());
             assert!(s.ambil(&k("/0/")).await.is_none() && s.ambil(&k("/29/")).await.is_some());
             sampai(|| pindai(s.folder()).len() == s.jumlah().0).await;
             assert_eq!(size_of::<(u64, Catatan)>(), 24, "ukuran catatan per berkas");

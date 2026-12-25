@@ -1,14 +1,18 @@
 // Dibuat oleh azzuranext setiap kali mulai. Pengganti simpanan bawaan Next.js supaya tidak ada yang ditulis ke disk.
 // Jawaban jadi sudah disimpan pelayan di depan. Di sini cukup hasil fetch dan beberapa halaman terakhir, di RAM saja.
 const { isAscii, isUtf8 } = require('node:buffer');
-const { readFileSync } = require('node:fs');
+const { readFileSync, statSync } = require('node:fs');
 const { createRequire } = require('node:module');
 const { join } = require('node:path');
 const akar = process.env.AZN_AKAR, BATAS = (+process.env.AZN_INGAT_MB || 2) * 1048576;
 const modul = createRequire(join(akar, 'server.js'))('next/dist/server/lib/incremental-cache/file-system-cache'), Dasar = modul.default || modul;
-const { routes = {} } = JSON.parse(readFileSync(join(akar, process.env.AZN_DIST, 'prerender-manifest.json'), 'utf8'));
+const DAFTAR = join(akar, process.env.AZN_DIST, 'prerender-manifest.json'), { routes = {} } = JSON.parse(readFileSync(DAFTAR, 'utf8'));
 // Halaman yang tidak pernah berubah boleh dibaca dari hasil build. Yang lain harus disusun baru.
 const tetap = new Set(Object.keys(routes).filter((k) => routes[k].initialRevalidateSeconds === false));
+// Kecuali sudah ada revalidatePath atau revalidateTag sesudah build. Next hanya mengingatnya selama hidup, sedangkan pelayan di depan mencatatnya di berkas `tanda`.
+try { if (readFileSync(join(process.env.AZN_KODE, '../tanda'), 'utf8').split(' ')[1] * 1000 > statSync(DAFTAR).mtimeMs) tetap.clear(); } catch { /* belum pernah */ }
+/** Revalidate dengan syarat "hanya kalau sudah ada" dijawab Next dengan halaman 404. Tanpa salinan apa pun, ia menunggu dirinya sendiri. */
+const perlu404 = (kunci) => kunci.endsWith('/_not-found') && !!globalThis.__aznJalan?.ada((r) => r.req.headers['x-prerender-revalidate-if-generated']);
 const ingat = new Map();
 let total = 0;
 
@@ -42,16 +46,18 @@ module.exports = class Ingat extends Dasar {
       const umur = x.value.kind === 'FETCH' ? ctx.revalidate || x.value.revalidate || false : x.cacheControl?.revalidate;
       // Yang lewat umurnya tidak dipakai lagi: salinan lamanya sudah dipegang pelayan di depan, jadi yang disusun sekarang harus dari data baru.
       if (umur === false || (kini() - x.lastModified) / 1000 < umur) { ingat.delete(kunci); ingat.set(kunci, x); return x; }
+      if (perlu404(kunci)) return x;
       buang(kunci);
       return null;
     }
     if (ctx.kind === 'FETCH') return null;
     const i = kunci.indexOf('/$/'), jalur = i < 0 ? kunci : kunci.slice(i + 2);
-    return ctx.isFallback || tetap.has(jalur === '/index' ? '/' : jalur) ? super.get(kunci, ctx) : null;
+    return ctx.isFallback || tetap.has(jalur === '/index' ? '/' : jalur) || perlu404(kunci) ? super.get(kunci, ctx) : null;
   }
   async set(kunci, value, ctx) {
     buang(kunci);
-    if (!value) return;
+    // Halaman dan hasil unstable_cache yang disusun selagi server data gagal tidak diingat. Jawaban fetch yang gagal memang tidak pernah sampai ke sini.
+    if (!value || (!value.data?.url && globalThis.__aznJalan?.ragu())) return;
     if (value.kind === 'FETCH') value = ringkas(value);
     const ukuran = ukur(value);
     if (ukuran > BATAS / 2) return;
@@ -61,6 +67,7 @@ module.exports = class Ingat extends Dasar {
   }
   async revalidateTag(...a) {
     ingat.clear();
+    tetap.clear();
     total = 0;
     // semua simpanan di depan dianggap hangus, supaya perubahan langsung terlihat
     if (process.platform !== 'win32') process.kill(process.ppid, 'SIGUSR2');

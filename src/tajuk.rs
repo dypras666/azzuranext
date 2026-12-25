@@ -2,7 +2,7 @@
 use hyper::{HeaderMap, header::{self, HeaderName, HeaderValue}};
 
 pub const SETAHUN: u32 = 31536000;
-/// Ditulis masuk.mjs: ada permintaan ke server data yang gagal selagi halaman ini disusun, jadi isinya mungkin tidak lengkap.
+/// Ditulis masuk.cjs: ada permintaan ke server data yang gagal selagi halaman ini disusun, jadi isinya mungkin tidak lengkap.
 pub const RAGU: HeaderName = HeaderName::from_static("x-azn-ragu");
 
 #[derive(Debug, PartialEq, Default)]
@@ -37,6 +37,12 @@ pub fn terima_gzip(t: &HeaderMap) -> bool {
         let mut b = x.split(';').map(str::trim);
         matches!(b.next(), Some("gzip" | "x-gzip" | "*")) && !b.any(|q| q.strip_prefix("q=").and_then(|q| q.parse::<f32>().ok()) == Some(0.0))
     })
+}
+
+/// Tajuk dua jawaban sama artinya. Yang diabaikan hanya yang memang berbeda di setiap susunan, atau sudah tercermin di isinya.
+pub fn sama(a: &[(HeaderName, HeaderValue)], b: &[(HeaderName, HeaderValue)]) -> bool {
+    fn tetap(t: &[(HeaderName, HeaderValue)]) -> impl Iterator<Item = &(HeaderName, HeaderValue)> { t.iter().filter(|(n, _)| *n != header::ETAG && *n != header::LINK && *n != "x-nextjs-cache") }
+    tetap(a).eq(tetap(b))
 }
 
 /// Isi Vary yang sudah tercakup oleh kunci simpanan. Yang lain membuat jawaban tidak boleh disimpan.
@@ -94,6 +100,13 @@ mod uji {
         assert!(vary_aman(&t(&[("vary", "Accept")]), true) && !vary_aman(&t(&[("vary", "Accept")]), false));
         let mut h = t(&[("vary", "rsc")]); tambah_vary(&mut h); tambah_vary(&mut h);
         assert_eq!(h.get("vary").unwrap(), "rsc, Accept-Encoding");
+    }
+    #[test]
+    fn tajuk_sama() {
+        let d = |t: &[(&'static str, &'static str)]| t.iter().map(|(k, v)| (HeaderName::from_static(k), HeaderValue::from_static(v))).collect::<Vec<_>>();
+        let a = d(&[("location", "/a/"), ("x-nextjs-cache", "MISS"), ("etag", "1")]);
+        assert!(sama(&a, &d(&[("location", "/a/"), ("x-nextjs-cache", "HIT"), ("link", "</b>; rel=preload")])));
+        for b in [d(&[("location", "/b/"), ("x-nextjs-cache", "MISS"), ("etag", "1")]), d(&[("x-nextjs-cache", "MISS")]), d(&[("location", "/a/"), ("x-azn-ragu", "1")])] { assert!(!sama(&a, &b)); }
     }
     #[test]
     fn lain() {

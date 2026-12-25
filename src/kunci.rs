@@ -49,6 +49,16 @@ impl Kunci {
     }
 }
 
+/// Alamat server menurut tajuk peminta. Semua nilainya ikut byte demi byte: yang tidak tercakup di sini bisa dipakai orang luar
+/// untuk mengisi simpanan milik pengunjung lain.
+pub fn host(t: &HeaderMap, nama: &[HeaderName]) -> String {
+    let mut h = String::new();
+    for (i, n) in nama.iter().enumerate() {
+        if i > 0 { h.push(PISAH); }
+        for (k, v) in t.get_all(n).iter().enumerate() { if k > 0 { h.push('\u{2}'); } h.extend(v.as_bytes().iter().map(|c| *c as char)); }
+    }
+    h
+}
 pub fn sidik(b: &[u8]) -> u128 { u128::from_be_bytes(digest(&SHA256, b).as_ref()[..16].try_into().unwrap_or([0; 16])) }
 
 /// Penanda `_rsc` yang dihitung klien Next dari tajuknya: SHA-256 dipotong 96 bit, ditulis base64url.
@@ -109,9 +119,12 @@ pub enum Peminta {
     Perayap,
 }
 pub fn peminta(t: &HeaderMap) -> Peminta {
-    const PENCARI: [&str; 24] = ["googlebot", "google-", "-google", "googleother", "bingbot", "bingpreview", "yandex", "duckduck", "applebot", "baidu", "slurp", "sogou", "yeti/", "seznam", "qwant", "externalhit", "facebookcatalog", "whatsapp", "telegrambot", "twitterbot", "linkedinbot", "slackbot", "discordbot", "pinterest"];
+    // nama perayapnya ditulis lengkap, karena browser buatan perusahaan yang sama dipakai orang
+    const PENCARI: [&str; 26] = ["googlebot", "google-", "-google", "googleother", "bingbot", "bingpreview", "yandex.com/bots", "duckduckbot", "applebot", "baiduspider", "slurp", "sogou web", "yeti/", "seznambot", "qwantbot", "qwantify", "externalhit", "facebookcatalog", "whatsapp", "telegrambot", "twitterbot", "linkedinbot", "slackbot", "discordbot", "pinterestbot", "pinterest/0"];
     const LAIN: [&str; 18] = ["bot", "crawl", "spider", "externalagent", "preview", "python", "curl/", "wget", "go-http", "java/", "okhttp", "scrapy", "headless", "feed", "monitor", "lighthouse", "archiver", "http-client"];
-    let u = t.get(USER_AGENT).and_then(|v| v.to_str().ok()).unwrap_or("").to_ascii_lowercase();
+    let mut u = t.get(USER_AGENT).and_then(|v| v.to_str().ok()).unwrap_or("").to_ascii_lowercase();
+    // merek ponsel yang kebetulan memuat kata bot
+    if u.contains("cubot") { u = u.replace("cubot", ""); }
     if PENCARI.iter().any(|k| u.contains(k)) { Peminta::Pencari } else if u.is_empty() || LAIN.iter().any(|k| u.contains(k)) || menyamar(t, &u) { Peminta::Perayap } else { Peminta::Orang }
 }
 /// Skrip yang mengaku Chrome. Di alamat https, Chrome selalu mengirim Sec-Fetch-*, jadi yang tidak membawanya pasti tiruan.
@@ -158,11 +171,21 @@ mod uji {
         assert!(h("contoh.id/a", "/b/") != h("contoh.id", "/a/b/"), "host tidak bisa menyamar jadi jalur");
     }
     #[test]
+    fn host_byte_demi_byte() {
+        const N: [HeaderName; 2] = [hyper::header::HOST, HeaderName::from_static("x-forwarded-host")];
+        let h = |x: &[&'static [u8]]| { let mut t = t(&[("host", "contoh.id")]); for v in x { t.append("x-forwarded-host", HeaderValue::from_bytes(v).unwrap()); } host(&t, &N) };
+        assert_eq!(h(&[]), "contoh.id\u{1}");
+        for x in [&[&b"jahat.contoh/?\xe9="[..]][..], &[b"", b"jahat.contoh"], &[b"jahat.contoh"], &[b"", b""]] { assert_ne!(h(x), h(&[]), "{x:?}"); }
+        assert_ne!(h(&[b"a", b"b"]), h(&[b"ab"]));
+    }
+    #[test]
     fn golongan_peminta() {
         let peminta = |u: &'static str| peminta(&t(&[("user-agent", u)]));
-        for u in ["Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)", "Mozilla/5.0 (compatible; bingbot/2.0)", "facebookexternalhit/1.1", "WhatsApp/2.23", "AdsBot-Google (+http://www.google.com/adsbot.html)"] { assert_eq!(peminta(u), Peminta::Pencari, "{u}"); }
+        for u in ["Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)", "Mozilla/5.0 (compatible; bingbot/2.0)", "facebookexternalhit/1.1", "WhatsApp/2.23", "AdsBot-Google (+http://www.google.com/adsbot.html)", "Pinterest/0.2 (+https://www.pinterest.com/bot.html)", "DuckDuckBot/1.1; (+http://duckduckgo.com/duckduckbot.html)", "Mozilla/5.0 (compatible; YandexImages/3.0; +http://yandex.com/bots)"] { assert_eq!(peminta(u), Peminta::Pencari, "{u}"); }
         for u in ["", "Mozilla/5.0 (compatible; AhrefsBot/7.0; +http://ahrefs.com/robot/)", "Mozilla/5.0 (compatible; SemrushBot/7~bl)", "meta-externalagent/1.1", "curl/8.0", "python-requests/2"] { assert_eq!(peminta(u), Peminta::Perayap, "{u}"); }
-        for u in ["Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/140.0 Mobile Safari/537.36", "Mozilla/5.0 (iPhone; CPU iPhone OS 19_0 like Mac OS X) AppleWebKit/605.1.15 [FBAN/FBIOS;FBAV/500]"] { assert_eq!(peminta(u), Peminta::Orang, "{u}"); }
+        for u in ["Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/140.0 Mobile Safari/537.36", "Mozilla/5.0 (iPhone; CPU iPhone OS 19_0 like Mac OS X) AppleWebKit/605.1.15 [FBAN/FBIOS;FBAV/500]",
+            "Mozilla/5.0 (Linux; Android 12; CUBOT NOTE 30 Build/SP1A; wv) AppleWebKit/537.36 Version/4.0 Chrome/140.0 Mobile Safari/537.36", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Version/4.0 Chrome/140.0 Mobile DuckDuckGo/5 Safari/537.36",
+            "Mozilla/5.0 (Linux; Android 14; wv) AppleWebKit/537.36 Version/4.0 Chrome/140.0 Mobile Safari/537.36 [Pinterest/Android]", "Mozilla/5.0 (Linux; Android 9) AppleWebKit/537.36 Chrome/97.0 Mobile Safari/537.36 baiduboxapp/13.10"] { assert_eq!(peminta(u), Peminta::Orang, "{u}"); }
         let dengan = |ua: &'static str, lain: &[(&'static str, &'static str)]| super::peminta(&t(&[&[("user-agent", ua)], lain].concat()));
         const CHROME: &str = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36";
         const WEBVIEW: &str = "Mozilla/5.0 (Linux; Android 14; SM-A055F Build/UP1A; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/140.0.0.0 Mobile Safari/537.36";

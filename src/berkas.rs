@@ -1,8 +1,8 @@
 //! Berkas statis: `/_next/static/` dan folder `public/`. Daftarnya dibaca sekali saat mulai, sama seperti Next.js.
 use crate::{atur::Atur, badan::Badan};
 use bytes::Bytes;
-use std::{collections::HashMap, fs, io::{Read, Seek, SeekFrom}, path::{Path, PathBuf}, time::UNIX_EPOCH};
-use tokio::sync::mpsc;
+use std::{collections::HashMap, fs, io::{self, Read, Seek, SeekFrom}, path::{Path, PathBuf}, time::{Duration, UNIX_EPOCH}};
+use tokio::{sync::mpsc, task::{spawn_blocking, spawn_local}, time::timeout};
 
 pub struct Berkas { pub besar: u64, pub ubah: u64, pub abadi: bool }
 
@@ -48,17 +48,24 @@ pub fn rentang(t: Option<&str>, besar: u64) -> Result<Option<(u64, u64)>, ()> {
     if mulai >= besar { Err(()) } else { Ok(Some((mulai, akhir))) }
 }
 /// Membaca berkas bertahap 64 KB, supaya video atau PDF besar tidak dimuat utuh ke RAM.
+/// Utas disk hanya dipakai selagi membaca. Pengunduh yang lambat menunggu tanpa memegangnya, dan yang berhenti menerima diputus.
 pub fn alirkan(p: PathBuf, mulai: u64, panjang: u64) -> Badan {
-    let (ke, dari) = mpsc::channel(2);
-    tokio::task::spawn_blocking(move || {
-        let mut sisa = panjang;
-        let mut f = match fs::File::open(&p).and_then(|mut f| f.seek(SeekFrom::Start(mulai)).map(|_| f)) { Ok(f) => f, Err(e) => { let _ = ke.blocking_send(Err(e)); return; } };
+    let (ke, dari) = mpsc::channel(1);
+    spawn_local(async move {
+        let (mut berkas, mut sisa) = (None, panjang);
         while sisa > 0 {
-            let mut b = vec![0; sisa.min(65536) as usize];
-            match f.read(&mut b) {
-                Ok(0) => { let _ = ke.blocking_send(Err(std::io::ErrorKind::UnexpectedEof.into())); return; }
-                Ok(n) => { b.truncate(n); sisa -= n as u64; if ke.blocking_send(Ok(Bytes::from(b))).is_err() { return; } }
-                Err(e) => { let _ = ke.blocking_send(Err(e)); return; }
+            let Ok(Ok(tempat)) = timeout(Duration::from_secs(120), ke.reserve()).await else { return };
+            let (p, ada, n) = (p.clone(), berkas.take(), sisa.min(65536) as usize);
+            let potong = spawn_blocking(move || -> io::Result<_> {
+                let mut f = match ada { Some(f) => f, None => { let mut f = fs::File::open(p)?; f.seek(SeekFrom::Start(mulai))?; f } };
+                let mut b = vec![0; n];
+                let n = f.read(&mut b)?;
+                b.truncate(n);
+                if n == 0 { Err(io::ErrorKind::UnexpectedEof.into()) } else { Ok((f, Bytes::from(b))) }
+            }).await.unwrap_or_else(|e| Err(io::Error::other(e)));
+            match potong {
+                Ok((f, b)) => { sisa -= b.len() as u64; berkas = Some(f); tempat.send(Ok(b)); }
+                Err(e) => { tempat.send(Err(e)); return; }
             }
         }
     });
