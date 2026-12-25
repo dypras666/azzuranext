@@ -44,8 +44,8 @@ impl Pola {
     fn baca(pola: &str) -> Pola {
         let mut kecuali = vec![];
         // pola middleware yang lazim: /((?!api|_next/static|_next/image|favicon.ico).*)
-        if let Some(x) = pola.strip_prefix("/((?!") && let Some((isi, _)) = x.split_once(')') {
-            kecuali = isi.split('|').map(|s| s.replace('\\', "")).filter(|s| !s.is_empty() && !s.contains(['(', '[', '*', '$', '+', '^', '?'])).map(|s| format!("/{s}")).collect();
+        if let Some(isi) = pola.strip_prefix("/((?!").and_then(pilihan) {
+            kecuali = isi.into_iter().map(|s| s.replace('\\', "")).filter(|s| !s.is_empty() && !s.contains(['(', '[', '*', '$', '+', '^', '?'])).map(|s| format!("/{s}")).collect();
         }
         let (awalan, persis) = awalan_pola(pola);
         // Bagian tetap di belakang parameter terakhir. Yang bentuknya tidak sederhana diabaikan.
@@ -67,6 +67,25 @@ impl Pola {
 #[derive(Debug, PartialEq)]
 pub enum Kunci { Kueri(String), Tajuk(String), Cookie(String) }
 
+/// Pilihan yang dipisah `|` sampai kurung penutupnya. Yang di dalam kurung lain, seperti `.*\.(?:png|jpg)$`, tidak ikut dipecah.
+fn pilihan(s: &str) -> Option<Vec<&str>> {
+    let (mut h, mut awal, mut dalam, mut kelas, mut huruf) = (vec![], 0, 0, false, s.char_indices());
+    while let Some((i, c)) = huruf.next() {
+        match c {
+            '\\' => { huruf.next(); }
+            ']' => kelas = false,
+            _ if kelas => {}
+            '[' => kelas = true,
+            '(' => dalam += 1,
+            ')' if dalam > 0 => dalam -= 1,
+            ')' => { h.push(&s[awal..i]); return Some(h); }
+            '|' if dalam == 0 => { h.push(&s[awal..i]); awal = i + 1; }
+            _ => {}
+        }
+    }
+    None
+}
+
 const KHUSUS: [char; 7] = [':', '(', '*', '{', '[', '?', '+'];
 /// Bagian tetap di depan sebuah pola rute, sebelum parameter atau regex pertama, dan apakah itu sudah seluruh polanya. Huruf sesudah `\` dibaca apa adanya.
 fn awalan_pola(s: &str) -> (String, bool) {
@@ -74,7 +93,8 @@ fn awalan_pola(s: &str) -> (String, bool) {
     let persis = loop {
         match huruf.next() { None => break true, Some('\\') => h.extend(huruf.next()), Some(c) if KHUSUS.contains(&c) => break false, Some(c) => h.push(c) }
     };
-    (h.trim_end_matches('/').to_ascii_lowercase(), persis)
+    // garis miring atau titik tepat di depan parameter ikut boleh tidak ada, seperti di /feed.:ext?
+    (h.trim_end_matches(if persis { &['/'][..] } else { &['/', '.'] }).to_ascii_lowercase(), persis)
 }
 
 #[derive(Debug)]
@@ -303,6 +323,10 @@ mod uji {
         assert!(p.kena("/") && p.kena("/akun/") && !p.kena("/_next/static/a.js") && !p.kena("/api/x"));
         // potongan yang bukan teks biasa tidak boleh dianggap pengecualian
         assert!(Pola::baca("/((?!.*\\..*).*)").kena("/logo.png"));
+        // yang di dalam kurung bukan pengecualian tersendiri
+        for pola in ["/((?!_next/static|favicon.ico|.*\\.(?:svg|png|jpg)$).*)", "/((?!_next|[^?]*\\.(?:html?|css|js(?!on)|png|jpg)).*)", "/((?!_next|x[a|png|b]).*)", "/((?!_next|(?:a\\)|png|b)).*)"] { let p = Pola::baca(pola); assert!(p.kena("/png-ke-jpg/") && p.kena("/css-dasar/") && p.kena("/jpg/") && !p.kena("/_next/static/a.js"), "{pola}"); }
+        assert!(Pola::baca("/((?!png").kena("/png/"), "kurung yang tidak ditutup");
+        assert!(Pola::baca("/feed.:ext?").kena("/feed") && Pola::baca("/feed.:ext?").kena("/feed.xml") && !Pola::baca("/feed.").kena("/feed"));
         assert!(Pola::baca("/(.*)").kena("/apa/saja"));
         let p = Pola::baca("/");
         assert!(p.kena("/") && p.kena("/index") && !p.kena("/berita/"), "tanpa parameter berarti persis");

@@ -9,13 +9,15 @@ process.chdir(akar);
 const { config: atur } = JSON.parse(fs.readFileSync(dist + 'required-server-files.json', 'utf8'));
 atur.distDir = './' + process.env.AZN_DIST;
 Object.assign(atur, { compress: false, generateEtags: false, cacheMaxMemorySize: Math.min(atur.cacheMaxMemorySize ?? 8388608, 8388608) });
-atur.experimental = { ...atur.experimental, isrFlushToDisk: false, preloadEntriesOnStart: false, imgOptConcurrency: 1, imgOptOperationCache: false };
+// Halaman yang sebagian jadi (cacheComponents) disegarkan Next dari simpanannya sendiri di disk, jadi simpanan itu tidak diganti.
+const sebagian = atur.cacheComponents || atur.experimental?.cacheComponents || atur.experimental?.ppr;
+atur.experimental = { ...atur.experimental, ...(sebagian ? {} : { isrFlushToDisk: false }), preloadEntriesOnStart: false, imgOptConcurrency: 1, imgOptOperationCache: false };
 
 // Modul Next.js diminta atas nama server.js, sama seperti aslinya.
 const pangkal = new Modul(path.join(akar, 'server.js'));
 pangkal.filename = pangkal.id;
 pangkal.paths = Modul._nodeModulePaths(akar);
-const milikSendiri = !atur.cacheHandler;
+const milikSendiri = !atur.cacheHandler && !sebagian;
 if (milikSendiri) atur.cacheHandler = path.join(__dirname, 'ingat.cjs');
 let catat;
 if (process.env.AZN_TAMBAL === '0') {
@@ -36,20 +38,23 @@ async function nyalakan() {
   // Halaman yang disusun selagi server data gagal ditandai, supaya tidak menggantikan salinan yang bagus.
   // Next menyusun satu kali untuk semua yang meminta halaman yang sama, jadi yang datang belakangan mewarisi tandanya.
   // Halaman yang disimpan baru dikirim setelah jadi, jadi jawaban yang kepalanya sudah terkirim tidak ikut ditandai: itu hanya aliran yang masih panjang.
-  const jalan = new Set(), ada = (f) => { for (const x of jalan) if (f(x)) return true; return false; };
+  const jalan = new Set(), lahir = new WeakMap(), ada = (f) => { for (const x of jalan) if (f(x)) return true; return false; };
   let akhir = -Infinity;
   const gagal = () => { akhir = performance.now(); for (const r of jalan) if (!r.headersSent) r.aznRagu = 1; };
   // Next menyimpan halamannya sesaat sesudah atau sebelum mengirimnya, jadi tandanya masih berlaku sebentar.
   globalThis.__aznJalan = { ada, ragu: () => { const t = performance.now(); return t - akhir < 5000 || ada((r) => r.aznRagu && !(t - r.aznKirim > 1000)); } };
-  const ambil = globalThis.fetch, { emit } = http.Server.prototype, { writeHead } = http.ServerResponse.prototype;
+  const ambil = globalThis.fetch, { emit, close } = http.Server.prototype, { writeHead } = http.ServerResponse.prototype, { subscribe } = require('node:diagnostics_channel');
   globalThis.fetch = async (...a) => {
-    try { const r = await ambil(...a); if (r.status >= 500 || r.status === 429) gagal(); return r; } catch (e) { gagal(); throw e; }
+    try { const r = await ambil(...a); if (r.status >= 500 || r.status === 429) gagal(); return r; } catch (e) { if (e?.name !== 'ResponseAborted') gagal(); throw e; }
   };
-  // Sambungan yang putus di tengah isi baru ketahuan saat isinya dibaca. Yang sengaja dibatalkan aplikasi tidak dihitung.
-  require('node:diagnostics_channel').subscribe('undici:request:error', ({ error: e }) => { if (e?.name !== 'AbortError' && e?.code !== 'UND_ERR_ABORTED') gagal(); });
+  // Sambungan yang putus di tengah isi baru ketahuan saat isinya dibaca, dan galatnya selalu berkode. Yang tidak berkode berarti dibatalkan:
+  // oleh aplikasi, karena pembacanya pergi (ResponseAborted), atau karena isinya tidak pernah dibaca. Batas waktu dihitung selama halaman yang menunggunya belum jadi.
+  subscribe('undici:request:create', ({ request }) => { lahir.set(request, performance.now()); });
+  subscribe('undici:request:error', ({ request, error: e }) => { if (typeof e?.code === 'string' ? e.code !== 'UND_ERR_ABORTED' : e?.name === 'TimeoutError' && ada((r) => !r.headersSent && r.aznMulai <= lahir.get(request))) gagal(); });
   http.Server.prototype.emit = function (nama, q, r) {
     if (nama === 'request') {
       r.aznJalur = q.url.split('?', 1)[0];
+      r.aznMulai = performance.now();
       // hanya dari yang ditandai langsung, supaya halaman yang tidak pernah sepi tidak mewariskannya terus-menerus
       r.aznRagu = ada((x) => x.aznRagu === 1 && !x.headersSent && x.aznJalur === r.aznJalur) ? 2 : 0;
       jalan.add(r);
@@ -58,6 +63,8 @@ async function nyalakan() {
     }
     return emit.apply(this, arguments);
   };
+  // Next baru berhenti setelah semua sambungan putus, padahal siaran bisa tidak pernah selesai.
+  http.Server.prototype.close = function (...a) { setTimeout(() => this.closeAllConnections(), 500).unref(); return close.apply(this, a); };
   http.ServerResponse.prototype.writeHead = function (...a) { if (this.aznRagu && !this.headersSent) { this.setHeader('x-azn-ragu', '1'); this.aznKirim = performance.now(); } return writeHead.apply(this, a); };
   process.env.__NEXT_PRIVATE_STANDALONE_CONFIG = JSON.stringify(atur);
   pangkal.require('next');

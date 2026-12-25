@@ -190,7 +190,8 @@ impl Pelayan {
         let mut tugas = Tugas { isr, utama: Kunci::baru(&j, None, &ragam, if a.pakai_host { &host } else { "" }), penuh: Kunci::baru(&j, Some(k.as_deref().unwrap_or("")), &ragam, &host), jalur: j, kueri: k, ragam, asal, paksa };
         let temu = self.cari(&tugas).await;
         // Salinan bersama hanya ada kalau Node sudah menyebut halamannya ISR. Jadi yang diminta lagi cukup alamat polosnya, supaya salinan itu juga yang diperbarui.
-        if temu.as_ref().is_some_and(|(_, s)| *s == tugas.utama.sidik) { (tugas.isr, tugas.kueri) = (true, None); }
+        let bersama = !tugas.isr && temu.as_ref().is_some_and(|(_, s)| *s == tugas.utama.sidik);
+        let kueri = if bersama { tugas.isr = true; tugas.kueri.take() } else { None };
         if let Some((x, sidik)) = &temu && !x.hangus {
             let umur = kini().saturating_sub(x.waktu);
             let segar = self.segar(&x.isi, &tugas.jalur);
@@ -215,8 +216,19 @@ impl Pelayan {
             if temu.is_none() && tugas.ragam == Ragam::Halaman && let Some(i) = self.halaman_lama(&tugas).await { tambah(&self.angka.basi, 1); return khusus_bot(self.sajikan(&i, "STALE", "simpanan-lama", t)); }
             if !self.laju.giliran().await { tambah(&self.angka.ditolak, 1); return nanti(); }
         }
-        let (kepala, _) = p.into_parts();
-        match self.susun(tugas, kepala.headers.clone(), siapa != Peminta::Orang).await {
+        let ((kepala, _), bot) = (p.into_parts(), siapa != Peminta::Orang);
+        let ulang = bersama.then(|| Tugas { isr: false, kueri, ..tugas.clone() });
+        let hasil = match (self.susun(tugas, kepala.headers.clone(), bot).await, ulang) {
+            // Halaman yang tadinya sama untuk semua orang ternyata sekarang bergantung pada pemintanya: salinannya dibuang, lalu diminta lagi atas nama peminta ini.
+            (Hasil::Lewat(x), Some(t)) if !x.status().is_server_error() => {
+                // jawaban pertama masih memegang izin ke Node
+                drop(x);
+                self.simpanan.hapus(t.utama.sidik);
+                self.susun(t, kepala.headers.clone(), bot).await
+            }
+            (h, _) => h,
+        };
+        match hasil {
             Hasil::Ada(i, dari) => self.sajikan(&i, "MISS", dari, &kepala.headers),
             Hasil::Lewat(x) => { tambah(&self.angka.lewat, 1); self.alirkan(*x, &kepala.headers, &kepala.method) }
             Hasil::Gagal(e) => {

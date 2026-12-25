@@ -353,6 +353,23 @@ const semua = [
     if (LINUX) await uji('siaran yang masih terbuka tidak menghalanginya', async () => { rmSync(join(a.dir, 'pamit')); await a.nyala({ PAMIT: '1' }); const s = await a.diam('GET /siaran/ HTTP/1.1\r\nHost: a\r\n\r\n'); await tunggu(500); await a.padam(); s.destroy(); assert.ok(readdirSync(a.dir).includes('pamit')); });
     await uji('build baru tidak memakai simpanan build lama', async () => { await a.padam(); a.tulis('.next/BUILD_ID', 'uji2'); await a.nyala(); assert.equal((await minta('/lama/')).t['x-dari'], 'node'); assert.equal(readdirSync(join(a.dir, '.next/cache/azzuranext')).filter((x) => x.length === 12).length, 1); });
   }),
+  kelompok('tinggal', { serentak: 1 }, async (a, uji) => {
+    const { minta } = a; await a.nyala();
+    await uji('isi jawaban server data yang sengaja ditinggalkan bukan kegagalan', async () => {
+      for (const c of ['pergi', 'batal', 'telat']) assert.match((await minta(`/tinggal/${c}/`)).teks, /ragu false/, c);
+      // batas waktunya lewat selagi halaman lain, yang tidak menunggunya, sedang disusun
+      await minta('/lambat-lain/'); assert.equal((await a.hitung()).ragu, false);
+    });
+    await uji('batas waktu yang lewat di tengah isi tetap kegagalan', async () => assert.match((await minta('/tinggal/waktu/')).teks, /ragu true/));
+    await uji('halaman ISR yang menjadi khusus pemintanya langsung disusun untuk peminta itu', async () => {
+      const j = '/jadi-dinamis/'; assert.match((await minta(j)).teks, /untuk semua/); await tunggu(2100); const m = Date.now();
+      assert.match((await minta(j + '?q=mobil', { tajuk: { cookie: 'nama=budi' } })).teks, /untuk nama=budi \/jadi-dinamis\/\?q=mobil/); assert.ok(Date.now() - m < 2000, `${Date.now() - m} ms`); assert.match((await minta(j)).teks, /untuk tamu/); assert.equal(await a.kali(j), 4);
+    });
+  }),
+  kelompok('sebagian', {}, async (a, uji) => {
+    const f = '.next/required-server-files.json', c = JSON.parse(readFileSync(join(a.dir, f), 'utf8')); c.config.cacheComponents = true; a.tulis(f, c); await a.nyala();
+    await uji('simpanan Next dibiarkan kalau halamannya boleh sebagian jadi', async () => { const h = await a.hitung(); assert.deepEqual([h.flush, h.simpanan, h.compress], [true, undefined, false]); });
+  }),
   kelompok('datar', {}, async (a, uji) => {
     const { minta } = a, f = '.next/required-server-files.json', c = JSON.parse(readFileSync(join(a.dir, f), 'utf8')); c.config.trailingSlash = false; a.tulis(f, c);
     a.tulis('.next/routes-manifest.json', { redirects: [], headers: [{ source: '/(.*)' }], rewrites: { beforeFiles: [], afterFiles: [], fallback: [] } }); a.tulis('.next/prerender-manifest.json', { routes: {}, dynamicRoutes: { '/[slug]': { dataRoute: '/[slug].rsc' } } }); a.tulis('public/potong.mp4', 'x'); await a.nyala();
