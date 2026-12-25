@@ -288,7 +288,7 @@ impl Pelayan {
     async fn cari(&self, t: &Tugas) -> Option<(Temu, u128)> {
         if let Some(x) = self.simpanan.ambil(&t.utama).await { return Some((x, t.utama.sidik)); }
         // Foto dari build sebelumnya masih berlaku, kecuali yang berasal dari `public`: isinya bisa berganti dengan nama yang sama.
-        let berganti = || t.kueri.as_deref().is_some_and(|k| k.split('&').any(|x| (x.starts_with("url=%2F") || x.starts_with("url=/")) && !x.contains("static%2Fmedia") && !x.contains("static/media")));
+        let berganti = || t.kueri.as_deref().is_some_and(|k| k.split('&').filter_map(|x| x.strip_prefix("url=").and_then(jalur::buka_persen)).any(|n| self.berkas.get(n.split('?').next().unwrap_or("")).is_some_and(|b| !b.abadi)));
         if matches!(t.ragam, Ragam::Gambar(_)) && !berganti() { self.simpanan.wariskan(&t.penuh).await; }
         self.simpanan.ambil(&t.penuh).await.map(|x| (x, t.penuh.sidik))
     }
