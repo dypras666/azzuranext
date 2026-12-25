@@ -45,13 +45,16 @@ async function nyalakan() {
   globalThis.fetch = async (...a) => {
     try { const r = await ambil(...a); if (r.status >= 500 || r.status === 429) gagal(); return r; } catch (e) { gagal(); throw e; }
   };
+  // Sambungan yang putus di tengah isi baru ketahuan saat isinya dibaca. Yang sengaja dibatalkan aplikasi tidak dihitung.
+  require('node:diagnostics_channel').subscribe('undici:request:error', ({ error: e }) => { if (e?.name !== 'AbortError' && e?.code !== 'UND_ERR_ABORTED') gagal(); });
   http.Server.prototype.emit = function (nama, q, r) {
     if (nama === 'request') {
       r.aznJalur = q.url.split('?', 1)[0];
       // hanya dari yang ditandai langsung, supaya halaman yang tidak pernah sepi tidak mewariskannya terus-menerus
       r.aznRagu = ada((x) => x.aznRagu === 1 && !x.headersSent && x.aznJalur === r.aznJalur) ? 2 : 0;
       jalan.add(r);
-      r.once('close', () => jalan.delete(r));
+      // Penyusunan tetap diteruskan Next walau pemintanya pergi, dan peminta berikutnya memakai hasil yang sama.
+      r.once('close', () => { if (r.headersSent) jalan.delete(r); else setTimeout(() => jalan.delete(r), 30000).unref(); });
     }
     return emit.apply(this, arguments);
   };

@@ -17,16 +17,21 @@ pub struct Arus {
 }
 impl Default for Arus { fn default() -> Arus { Arus { gerak: Cell::new(Instant::now()), menunggu: Cell::new(true), habis: Cell::new(false) } } }
 
-/// Kiriman yang selama ini tidak bergerak dianggap terputus.
+/// Pengirim yang diam selama ini dianggap terputus.
 pub const DIAM: Duration = Duration::from_secs(30);
 /// Menunggu jawaban paling lama `batas`, dihitung sejak seluruh kiriman sampai. Selagi kirimannya masih mengalir, yang dibatasi hanya diamnya.
-/// Err(true): penjawabnya terlalu lama. Err(false): kirimannya berhenti di tengah jalan.
+/// Err(true): penjawabnya terlalu lama, juga kalau ia tidak mau membaca kirimannya. Err(false): pengirimnya berhenti di tengah jalan.
 pub async fn tunggu<T>(kiriman: Option<&Arus>, batas: Duration, f: impl Future<Output = T>) -> Result<T, bool> {
     let (mut f, mulai) = (pin!(f), Instant::now());
     if let Some(a) = kiriman { a.gerak.set(mulai); }
     loop {
-        let (sejak, boleh, habis) = match kiriman { Some(a) if a.habis.get() => (a.gerak.get(), batas, true), Some(a) => (a.gerak.get(), DIAM, false), None => (mulai, batas, true) };
-        let Some(sisa) = boleh.checked_sub(sejak.elapsed()).filter(|s| !s.is_zero()) else { return Err(habis) };
+        let (sejak, boleh, penjawab) = match kiriman {
+            Some(a) if a.habis.get() => (a.gerak.get(), batas, true),
+            Some(a) if a.menunggu.get() => (a.gerak.get(), DIAM, false),
+            Some(a) => (a.gerak.get(), batas.max(DIAM), true),
+            None => (mulai, batas, true),
+        };
+        let Some(sisa) = boleh.checked_sub(sejak.elapsed()).filter(|s| !s.is_zero()) else { return Err(penjawab) };
         // ditengok lagi paling lama setelah `batas`, karena kirimannya bisa habis sewaktu-waktu
         if let Ok(x) = timeout(sisa.min(batas), &mut f).await { return Ok(x); }
     }

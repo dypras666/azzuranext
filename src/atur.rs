@@ -47,10 +47,11 @@ impl Pola {
         if let Some(x) = pola.strip_prefix("/((?!") && let Some((isi, _)) = x.split_once(')') {
             kecuali = isi.split('|').map(|s| s.replace('\\', "")).filter(|s| !s.is_empty() && !s.contains(['(', '[', '*', '$', '+', '^', '?'])).map(|s| format!("/{s}")).collect();
         }
+        let (awalan, persis) = awalan_pola(pola);
         // Bagian tetap di belakang parameter terakhir. Yang bentuknya tidak sederhana diabaikan.
         let sisa = pola.rfind([':', '(', '*', '{', '[', '?', '+', ')', '}', ']']).map_or("", |i| if pola[i..].starts_with(':') { pola[i + 1..].trim_start_matches(|c: char| c.is_ascii_alphanumeric() || c == '_') } else { &pola[i + 1..] });
         let akhiran = if sisa.bytes().all(|c| c.is_ascii_alphanumeric() || b"/-_.~".contains(&c)) { sisa.trim_end_matches('/').to_ascii_lowercase() } else { String::new() };
-        Pola { awalan: awalan_pola(pola), persis: !pola.contains(KHUSUS), kecuali, akhiran }
+        Pola { awalan, persis, kecuali, akhiran }
     }
     fn semua() -> Pola { Pola { awalan: String::new(), persis: false, kecuali: vec![], akhiran: String::new() } }
     pub fn kena(&self, jalur: &str) -> bool {
@@ -67,9 +68,13 @@ impl Pola {
 pub enum Kunci { Kueri(String), Tajuk(String), Cookie(String) }
 
 const KHUSUS: [char; 7] = [':', '(', '*', '{', '[', '?', '+'];
-/// Bagian tetap di depan sebuah pola rute, sebelum parameter atau regex pertama.
-fn awalan_pola(s: &str) -> String {
-    s.split(KHUSUS).next().unwrap_or("").trim_end_matches('/').to_ascii_lowercase()
+/// Bagian tetap di depan sebuah pola rute, sebelum parameter atau regex pertama, dan apakah itu sudah seluruh polanya. Huruf sesudah `\` dibaca apa adanya.
+fn awalan_pola(s: &str) -> (String, bool) {
+    let (mut h, mut huruf) = (String::new(), s.chars());
+    let persis = loop {
+        match huruf.next() { None => break true, Some('\\') => h.extend(huruf.next()), Some(c) if KHUSUS.contains(&c) => break false, Some(c) => h.push(c) }
+    };
+    (h.trim_end_matches('/').to_ascii_lowercase(), persis)
 }
 
 #[derive(Debug)]
@@ -266,7 +271,9 @@ impl Atur {
     /// Halaman yang pasti ISR, jadi isinya sama untuk semua orang.
     pub fn isr(&self, jalur: &str, host: &str) -> bool {
         let host = host.split(':').next().unwrap_or("");
-        (jalur == "/" || jalur.ends_with('/') == self.berujung_miring) && rute::isr(&self.halaman, jalur).is_some()
+        // dengan `trailingSlash`, alamat yang ujungnya mirip nama berkas justru tidak bergaris miring
+        let berkas = jalur.trim_end_matches('/').rsplit('/').next().and_then(|r| r.rsplit_once('.')).is_some_and(|(n, a)| !n.is_empty() && !a.is_empty() && a.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_'));
+        (jalur == "/" || jalur.ends_with('/') == (self.berujung_miring && !berkas)) && rute::isr(&self.halaman, jalur).is_some()
             && !self.alih.iter().any(|(p, h)| p.kena(jalur) && p.ujung(jalur) && h.as_ref().is_none_or(|h| h.eq_ignore_ascii_case(host)))
     }
     pub fn lewat_penengah(&self, jalur: &str) -> bool { self.penengah.iter().any(|p| p.kena(jalur)) }
@@ -306,5 +313,7 @@ mod uji {
         // yang bentuknya tidak sederhana dianggap cocok dengan apa saja
         for pola in ["/:path*", "/:a{-:b}?", "/(a|b[0-9])", "/:a\\.html", "/tetap"] { assert!(Pola::baca(pola).ujung("/a/b/"), "{pola}"); }
         assert!(Pola::baca("/:slug.html").ujung("/a%2Ehtml"));
+        assert!(Pola::baca("/index\\.php").kena("/index.php") && !Pola::baca("/index\\.php").kena("/index.php/a"), "huruf khusus yang ditulis apa adanya");
+        assert!(Pola::baca("/arsip\\(lama\\)/:x").kena("/arsip(lama)/x") && !Pola::baca("/arsip\\(lama\\)/:x").kena("/arsip/x"));
     }
 }

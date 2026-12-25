@@ -158,8 +158,10 @@ impl Mesin {
                 if saya.jalan.get() == 0 || sejak.elapsed() > DETIK * 30 { hentikan(&mut anak).await; break; }
                 continue;
             }
+            // tutup() yang memintanya berhenti, dan anak.wait() di atas yang mencatat selesainya
+            if self.tutup.get() { continue; }
             let sepi = saya.jalan.get() == 0 && self.menunggu.get() == 0;
-            if self.tutup.get() && saya.jalan.get() == 0 || sepi && saya.terakhir.get().elapsed().as_secs() >= self.atur.tidur {
+            if sepi && saya.terakhir.get().elapsed().as_secs() >= self.atur.tidur {
                 *self.keadaan.borrow_mut() = Keadaan::Tidur;
                 println!("Node ditidurkan karena sepi, {} MB dilepas", ram(saya.pid) / 1024);
                 hentikan(&mut anak).await;
@@ -180,14 +182,15 @@ impl Mesin {
     pub async fn minta(self: &Rc<Self>, mut p: Request<Badan>, bot: bool) -> Result<(Response<Incoming>, Jaga), String> {
         let antre = async |s: &Arc<Semaphore>| timeout(DETIK * 40, s.clone().acquire_owned()).await.ok().and_then(Result::ok).ok_or("antrean ke Node penuh".to_owned());
         // Kiriman kecil seperti formulir ditampung dulu, supaya pengirim yang lambat tidak menahan izin siapa pun.
-        if p.body().arus().is_some() && p.body().size_hint().upper().is_some_and(|n| n <= KECIL) {
-            let b = timeout(DIAM, kumpul_semua(std::mem::replace(p.body_mut(), Badan::kosong()), KECIL as usize)).await;
+        if let Some(a) = p.body().arus() && p.body().size_hint().upper().is_some_and(|n| n <= KECIL) {
+            let b = tunggu(Some(&a), DIAM, kumpul_semua(std::mem::replace(p.body_mut(), Badan::kosong()), KECIL as usize)).await;
             *p.body_mut() = Badan::isi(b.ok().and_then(Result::ok).ok_or("kiriman pengunjung terputus")?);
         }
         let mut izin = vec![];
         for (perlu, s) in [(bot, &self.izin_bot), (p.body().arus().is_some(), &self.izin_isi), (true, &self.izin)] { if perlu { izin.push(antre(s).await?); } }
-        // Sambungan baru setiap kali: di loopback hampir gratis, dan tidak ada sambungan basi saat Node diganti.
-        p.headers_mut().insert(CONNECTION, HeaderValue::from_static("close"));
+        // Sambungan baru setiap kali: di loopback hampir gratis, dan tidak ada sambungan basi saat Node diganti. Untuk kiriman besar Node tidak diminta menutupnya,
+        // karena penolakan dini (413) hilang kalau sambungannya ditutup selagi kirimannya masih ditulis.
+        if p.body().arus().is_none() { p.headers_mut().insert(CONNECTION, HeaderValue::from_static("close")); }
         let mut cadangan = salin(&p);
         let (j, jalan) = loop {
             let hidup = self.bangunkan().await?;
@@ -230,9 +233,10 @@ impl Mesin {
     pub async fn tutup(self: &Rc<Self>) {
         self.tutup.set(true);
         let mut diminta = false;
-        for _ in 0..400 {
+        for n in 0..200 {
             let h = match &*self.keadaan.borrow() { Keadaan::Siap(h) => h.clone(), _ => return };
-            if !diminta && h.jalan.get() == 0 { matikan(h.pid); diminta = true; }
+            // penyusunan yang masih berjalan diberi waktu sedetik, tetapi aliran yang tidak berujung tidak ditunggu
+            if !diminta && (h.jalan.get() == 0 || n >= 50) { matikan(h.pid); diminta = true; }
             sleep(DETIK / 50).await;
         }
     }

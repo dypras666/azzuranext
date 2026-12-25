@@ -184,10 +184,13 @@ impl Pelayan {
             a.umur_paksa(&j).filter(|_| k.as_deref().is_none_or(|k| k.strip_prefix("page=").is_some_and(|n| !n.is_empty() && n.len() < 6 && n.bytes().all(|c| c.is_ascii_digit()))))
                 .map(|d| Umur { segar: d, basi: (d * 10).max(600), tanpa_kueri: false })
         };
-        let isr = !gambar && a.isr(&j, teks(t, header::HOST));
+        // berkas di public didahulukan Next sebelum rute dinamis, dan bisa diminta sepotong-sepotong
+        let isr = !gambar && a.isr(&j, teks(t, header::HOST)) && !jalur::buka_persen(&j).is_some_and(|n| self.berkas.contains_key(&n));
         if isr { ragam = ragam.seragam(); }
-        let tugas = Tugas { isr, utama: Kunci::baru(&j, None, &ragam, if a.pakai_host { &host } else { "" }), penuh: Kunci::baru(&j, Some(k.as_deref().unwrap_or("")), &ragam, &host), jalur: j, kueri: k, ragam, asal, paksa };
+        let mut tugas = Tugas { isr, utama: Kunci::baru(&j, None, &ragam, if a.pakai_host { &host } else { "" }), penuh: Kunci::baru(&j, Some(k.as_deref().unwrap_or("")), &ragam, &host), jalur: j, kueri: k, ragam, asal, paksa };
         let temu = self.cari(&tugas).await;
+        // Salinan bersama hanya ada kalau Node sudah menyebut halamannya ISR. Jadi yang diminta lagi cukup alamat polosnya, supaya salinan itu juga yang diperbarui.
+        if temu.as_ref().is_some_and(|(_, s)| *s == tugas.utama.sidik) { (tugas.isr, tugas.kueri) = (true, None); }
         if let Some((x, sidik)) = &temu && !x.hangus {
             let umur = kini().saturating_sub(x.waktu);
             let segar = self.segar(&x.isi, &tugas.jalur);

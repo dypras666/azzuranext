@@ -35,6 +35,14 @@ impl Sabar {
         if self.batas.get_or_insert_with(|| Box::pin(sleep(SABAR))).as_mut().poll(cx).is_ready() { Poll::Ready(Err(io::ErrorKind::TimedOut.into())) } else { p }
     }
 }
+/// Antrean kirim di kernel dibatasi 128 KB per sambungan. RAM-nya hemat, dan pembaca yang pelan segera terlihat masih bergerak.
+#[cfg(target_os = "linux")]
+fn batasi_antrean(s: &TcpStream) {
+    let n: libc::c_int = 131072;
+    unsafe { libc::setsockopt(std::os::fd::AsRawFd::as_raw_fd(s), libc::IPPROTO_TCP, libc::TCP_NOTSENT_LOWAT, (&raw const n).cast(), size_of::<libc::c_int>() as _); }
+}
+#[cfg(not(target_os = "linux"))]
+fn batasi_antrean(_: &TcpStream) {}
 impl AsyncRead for Sabar { fn poll_read(mut self: Pin<&mut Self>, cx: &mut Context<'_>, b: &mut ReadBuf<'_>) -> Poll<io::Result<()>> { Pin::new(&mut self.s).poll_read(cx, b) } }
 impl AsyncWrite for Sabar {
     fn poll_write(mut self: Pin<&mut Self>, cx: &mut Context<'_>, b: &[u8]) -> Poll<io::Result<usize>> { let p = Pin::new(&mut self.s).poll_write(cx, b); self.hitung(cx, p) }
@@ -82,6 +90,7 @@ async fn jalan(a: atur::Atur) -> Result<(), String> {
         let s = tokio::select! { r = dengar.accept() => match r { Ok((s, _)) => s, Err(_) => { sleep(Duration::from_millis(100)).await; continue; } }, _ = &mut henti => break };
         if jumlah.get() >= SAMBUNGAN_MAKS { continue; }
         let _ = s.set_nodelay(true);
+        batasi_antrean(&s);
         jumlah.set(jumlah.get() + 1);
         let (p, tutup, jumlah) = (p.clone(), tutup.clone(), jumlah.clone());
         spawn_local(async move {
