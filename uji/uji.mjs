@@ -117,6 +117,11 @@ const semua = [
         const r = [await minta('/lama1/?utm_source=a'), await minta('/lama1/?fbclid=b'), await minta('/lama1/'), await minta('/lama1/?page=2')]; assert.deepEqual(r.map(nomor), [1, 1, 1, 1]);
         await minta('/'); assert.equal((await minta('/?page=2')).t['x-dari'], 'node');
       }),
+      uji('kueri pembaca pertama tidak ikut tertulis di salinan halaman ISR', async () => { await minta('/2020/01/02/kueri/?utm_source=a&surel=b'); assert.equal((await a.hitung()).terakhir['/2020/01/02/kueri/'].url, '/2020/01/02/kueri/'); }),
+      uji('data yang sama dengan urutan lain dikenali, jadi salinan dan etag-nya tetap', async () => {
+        const j = '/2020/01/02/urut/', r = []; for (let i = 0; i < 4; i++) { if (i) { await minta(j); await tunggu(400); } r.push(await minta(j)); await tunggu(2100); }
+        assert.deepEqual(r.map((x) => x.teks === r[0].teks), [true, true, true, false]); assert.deepEqual(r.map((x) => x.t.etag === r[0].t.etag), [true, true, true, false]); assert.match(r[3].teks, /berubah/); assert.equal(await kali(j), 4);
+      }),
       uji('rute tetap seperti robots.txt cukup sekali ditanyakan', async () => { const r = [await minta('/robots.txt'), await minta('/robots.txt'), await minta('/robots.txt?a=1')]; assert.deepEqual(r.map((x) => [x.teks, x.t['x-dari']]), [['robots 1', 'node'], ['robots 1', 'simpanan'], ['robots 1', 'simpanan']]); assert.match(r[1].t['cache-control'], /max-age=0/); assert.equal((await minta('/robots.txt', { tajuk: { 'if-none-match': r[1].t.etag } })).status, 304); }),
       uji('peta situs memakai umur dari hasil build', async () => { await minta('/peta.xml'); assert.equal((await minta('/peta.xml')).t['x-dari'], 'simpanan'); await tunggu(2100); assert.equal((await minta('/peta.xml')).t['x-dari'], 'simpanan-basi'); await tunggu(400); assert.equal((await minta('/peta.xml')).teks, 'robots 2'); }),
       uji('jawaban yang menyebut host tidak tercampur antar-host', async () => { const r = []; for (const host of ['a.contoh', '192.0.2.7:3005', 'a.contoh']) r.push((await minta('/rss/', { tajuk: { host } })).teks); assert.deepEqual(r, ['<a>a.contoh 1</a>', '<a>192.0.2.7:3005 2</a>', '<a>a.contoh 1</a>']); const h = []; for (const host of ['a.contoh', 'b.contoh']) h.push(nomor(await minta('/lama5/', { tajuk: { host } }))); assert.deepEqual(h, [1, 1], 'halaman ISR tetap berbagi'); }),

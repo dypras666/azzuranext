@@ -18,6 +18,16 @@ pub enum Ragam {
     Gambar(String),
 }
 
+impl Ragam {
+    /// Jawaban halaman ISR tidak bergantung pada dari mana pembacanya datang: data satu segmen, atau data seluruh halaman.
+    pub fn seragam(self) -> Ragam {
+        match self {
+            Ragam::Rsc { prefetch, segmen, .. } => if segmen.is_some() && prefetch.as_ref().is_some_and(|v| v == "1") { Ragam::Rsc { prefetch, segmen, pohon: None } } else { Ragam::Rsc { prefetch: None, segmen: None, pohon: None } },
+            r => r,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Kunci { pub teks: String, pub sidik: u128 }
 
@@ -47,8 +57,8 @@ pub fn penanda_rsc(t: &HeaderMap) -> String {
     match bahan_penanda(t) { Some(b) => base64url(&digest(&SHA256, &b).as_ref()[..12]), None => String::new() }
 }
 fn bahan_penanda(t: &HeaderMap) -> Option<Vec<u8>> {
-    // Next hanya mengenal nilai "1" dan "2" untuk prefetch, selain itu dianggap tidak ada
-    let p = t.get(PREFETCH).filter(|v| *v == "1" || *v == "2").map(|v| v.as_bytes());
+    // Next hanya mengenal nilai 1 sampai 4 untuk prefetch, selain itu dianggap tidak ada
+    let p = t.get(PREFETCH).filter(|v| matches!(v.as_bytes(), b"1" | b"2" | b"3" | b"4")).map(|v| v.as_bytes());
     let lain = [t.get(SEGMEN), t.get(POHON), t.get(ASAL_HALAMAN)];
     if p.is_none() && lain.iter().all(Option::is_none) { return None; }
     let mut b = p.unwrap_or(b"0").to_vec();
@@ -102,10 +112,15 @@ pub fn peminta(t: &HeaderMap) -> Peminta {
     const PENCARI: [&str; 24] = ["googlebot", "google-", "-google", "googleother", "bingbot", "bingpreview", "yandex", "duckduck", "applebot", "baidu", "slurp", "sogou", "yeti/", "seznam", "qwant", "externalhit", "facebookcatalog", "whatsapp", "telegrambot", "twitterbot", "linkedinbot", "slackbot", "discordbot", "pinterest"];
     const LAIN: [&str; 18] = ["bot", "crawl", "spider", "externalagent", "preview", "python", "curl/", "wget", "go-http", "java/", "okhttp", "scrapy", "headless", "feed", "monitor", "lighthouse", "archiver", "http-client"];
     let u = t.get(USER_AGENT).and_then(|v| v.to_str().ok()).unwrap_or("").to_ascii_lowercase();
-    if PENCARI.iter().any(|k| u.contains(k)) { Peminta::Pencari } else if u.is_empty() || LAIN.iter().any(|k| u.contains(k)) || menyamar(t) { Peminta::Perayap } else { Peminta::Orang }
+    if PENCARI.iter().any(|k| u.contains(k)) { Peminta::Pencari } else if u.is_empty() || LAIN.iter().any(|k| u.contains(k)) || menyamar(t, &u) { Peminta::Perayap } else { Peminta::Orang }
 }
-/// Browser yang mengirim Sec-CH-UA selalu mengirim Sec-Fetch-* juga. Yang hanya membawa salah satunya adalah skrip yang meniru tajuk browser.
-fn menyamar(t: &HeaderMap) -> bool { t.contains_key("sec-ch-ua") && !["sec-fetch-mode", "sec-fetch-site", "sec-fetch-dest"].iter().any(|n| t.contains_key(*n)) }
+/// Skrip yang mengaku Chrome. Di alamat https, Chrome selalu mengirim Sec-Fetch-*, jadi yang tidak membawanya pasti tiruan.
+/// WebView dan browser di dalam aplikasi menambah tanda di User-Agent-nya dan tidak ikut diperiksa, karena aplikasinya kadang mengambil halaman lebih dulu dengan cara sendiri.
+fn menyamar(t: &HeaderMap, ua: &str) -> bool {
+    if ["sec-fetch-mode", "sec-fetch-site", "sec-fetch-dest"].iter().any(|n| t.contains_key(*n)) { return false; }
+    let versi = || ua.split_once(" chrome/").and_then(|(_, v)| v.split('.').next()?.parse::<u32>().ok());
+    t.contains_key("sec-ch-ua") || t.get("x-forwarded-proto").is_some_and(|v| v == "https") && ua.ends_with(" safari/537.36") && !ua.contains(" version/") && versi().is_some_and(|v| v >= 90)
+}
 
 #[cfg(test)]
 mod uji {
@@ -135,6 +150,10 @@ mod uji {
         let k = |r: &Ragam, q| Kunci::baru("/a/", q, r, "").sidik;
         assert!(k(&r1, None) != k(&r2, None) && k(&r1, None) != k(&Ragam::Halaman, None) && k(&r1, None) != k(&r1, Some("page=2")));
         assert_eq!(k(&r1, None), k(&r1, None));
+        let s = |x: &[(&'static str, &'static str)]| ragam(&t(&[&[("rsc", "1")], x].concat()), false, &f).seragam();
+        assert_eq!(s(&[("next-router-state-tree", "[1]"), ("next-router-prefetch", "1")]), r2);
+        assert_eq!(s(&[("next-router-segment-prefetch", "/_tree")]), r2, "tanpa prefetch 1, segmennya diabaikan Next");
+        assert!(matches!(s(&[("next-router-segment-prefetch", "/_tree"), ("next-router-prefetch", "1"), ("next-router-state-tree", "[1]")]), Ragam::Rsc { segmen: Some(_), pohon: None, .. }));
         let h = |host: &str, j: &str| Kunci::baru(j, None, &Ragam::Halaman, host).sidik;
         assert!(h("contoh.id/a", "/b/") != h("contoh.id", "/a/b/"), "host tidak bisa menyamar jadi jalur");
     }
@@ -144,9 +163,14 @@ mod uji {
         for u in ["Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)", "Mozilla/5.0 (compatible; bingbot/2.0)", "facebookexternalhit/1.1", "WhatsApp/2.23", "AdsBot-Google (+http://www.google.com/adsbot.html)"] { assert_eq!(peminta(u), Peminta::Pencari, "{u}"); }
         for u in ["", "Mozilla/5.0 (compatible; AhrefsBot/7.0; +http://ahrefs.com/robot/)", "Mozilla/5.0 (compatible; SemrushBot/7~bl)", "meta-externalagent/1.1", "curl/8.0", "python-requests/2"] { assert_eq!(peminta(u), Peminta::Perayap, "{u}"); }
         for u in ["Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/140.0 Mobile Safari/537.36", "Mozilla/5.0 (iPhone; CPU iPhone OS 19_0 like Mac OS X) AppleWebKit/605.1.15 [FBAN/FBIOS;FBAV/500]"] { assert_eq!(peminta(u), Peminta::Orang, "{u}"); }
-        let chrome = |lain: &[(&'static str, &'static str)]| super::peminta(&t(&[&[("user-agent", "Mozilla/5.0 (X11; Linux x86_64) Chrome/158.0.0.0 Safari/537.36")], lain].concat()));
-        assert_eq!(chrome(&[("sec-ch-ua", "\"Chromium\";v=\"158\""), ("sec-fetch-mode", "navigate")]), Peminta::Orang);
-        assert_eq!(chrome(&[("sec-ch-ua", "\"Chromium\";v=\"158\""), ("accept-language", "en")]), Peminta::Perayap);
-        assert_eq!(chrome(&[("accept-language", "id")]), Peminta::Orang, "alamat http tidak membawa keduanya");
+        let dengan = |ua: &'static str, lain: &[(&'static str, &'static str)]| super::peminta(&t(&[&[("user-agent", ua)], lain].concat()));
+        const CHROME: &str = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36";
+        const WEBVIEW: &str = "Mozilla/5.0 (Linux; Android 14; SM-A055F Build/UP1A; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/140.0.0.0 Mobile Safari/537.36";
+        let (https, ch) = (("x-forwarded-proto", "https"), ("sec-ch-ua", "\"Chromium\";v=\"158\""));
+        assert_eq!(dengan(CHROME, &[https, ch, ("sec-fetch-mode", "navigate")]), Peminta::Orang);
+        for t in [&[https][..], &[https, ch], &[ch]] { assert_eq!(dengan(CHROME, t), Peminta::Perayap); }
+        assert_eq!(dengan(CHROME, &[("accept-language", "id")]), Peminta::Orang, "alamat http tidak membawa Sec-Fetch");
+        assert_eq!(dengan(WEBVIEW, &[https]), Peminta::Orang);
+        assert_eq!(dengan("Mozilla/5.0 (Windows NT 6.1) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/72.0.3626.121 Safari/537.36", &[https]), Peminta::Orang, "Chrome lama belum mengenalnya");
     }
 }

@@ -13,6 +13,7 @@ mod mesin;
 mod padat;
 mod pantau;
 mod rute;
+mod sidik;
 mod simpan;
 mod tajuk;
 mod terus;

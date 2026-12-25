@@ -1,6 +1,6 @@
 //! Pelayan utama: memutuskan dari mana setiap permintaan dijawab.
 //! Urutannya: server lain, berkas statis, redirect garis miring, simpanan, baru Node.
-use crate::{angka::{Angka, tambah}, atur::{Asal, Atur, Kunci as Syarat, Terusan}, badan::{Badan, kumpul, kumpul_semua}, berkas::{self, Berkas}, foto, gambar, jalur, kunci::{self, Kunci, Peminta, Ragam}, mesin::Mesin, padat, pantau::Pantau, rute, simpan::{Isi, Simpanan, Temu, kini}, tajuk::{self, RAGU, SETAHUN}, terus::Terus};
+use crate::{angka::{Angka, tambah}, atur::{Asal, Atur, Kunci as Syarat, Terusan}, badan::{Badan, kumpul, kumpul_semua}, berkas::{self, Berkas}, foto, gambar, jalur, kunci::{self, Kunci, Peminta, Ragam}, mesin::Mesin, padat, pantau::Pantau, rute, sidik, simpan::{Isi, Simpanan, Temu, kini}, tajuk::{self, RAGU, SETAHUN}, terus::Terus};
 use bytes::Bytes;
 use hyper::{HeaderMap, Method, Request, Response, StatusCode, Uri, Version, body::{Body, Incoming}, header::{self, HeaderName, HeaderValue}, http::response::Parts};
 use std::{cell::{Cell, RefCell}, collections::{HashMap, HashSet, VecDeque}, convert::Infallible, rc::Rc, time::{Duration, Instant, UNIX_EPOCH}};
@@ -28,7 +28,7 @@ const UA_HALAMAN: &str = "Mozilla/5.0 (compatible; azzuranext; Bingbot)";
 const UA_RSC: &str = "Mozilla/5.0 (X11; Linux aarch64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36";
 
 /// Yang perlu diketahui untuk menyusun ulang satu jawaban tanpa peminta aslinya. `paksa` dipakai kalau jawabannya tidak menyebut umur.
-/// `isr`: rutenya sudah pasti ISR, jadi tajuk peminta tidak berpengaruh dan selalu dibuat seragam.
+/// `isr`: rutenya sudah pasti ISR, jadi tajuk dan kueri peminta tidak berpengaruh dan selalu dibuat seragam.
 /// Kunci `utama` hanya berisi jalur, untuk halaman ISR. Kunci `penuh` memuat host dan kueri, karena rute buatan sendiri bisa menulis keduanya di jawabannya.
 #[derive(Clone)]
 struct Tugas { jalur: String, kueri: Option<String>, ragam: Ragam, asal: Vec<(HeaderName, HeaderValue)>, paksa: Option<Umur>, isr: bool, utama: Kunci, penuh: Kunci }
@@ -178,6 +178,7 @@ impl Pelayan {
                 .map(|d| Umur { segar: d, basi: (d * 10).max(600), tanpa_kueri: false })
         };
         let isr = rute::isr(&a.halaman, &j).is_some();
+        if isr { ragam = ragam.seragam(); }
         let tugas = Tugas { isr, utama: Kunci::baru(&j, None, &ragam, if a.pakai_host { &host } else { "" }), penuh: Kunci::baru(&j, Some(k.as_deref().unwrap_or("")), &ragam, &host), jalur: j, kueri: k, ragam, asal, paksa };
         let temu = self.cari(&tugas).await;
         if let Some((x, sidik)) = &temu && !x.hangus {
@@ -278,7 +279,8 @@ impl Pelayan {
                 h
             }
         };
-        let mut kueri = t.kueri.clone().unwrap_or_default();
+        // Next menulis kueri di data halaman ISR, lalu salinannya terbaca semua orang. Jadi yang diminta selalu alamat polosnya.
+        let mut kueri = t.kueri.clone().filter(|_| !t.isr).unwrap_or_default();
         if let Ragam::Rsc { prefetch, segmen, pohon } = &t.ragam {
             h.remove(kunci::ASAL_HALAMAN);
             h.insert(kunci::RSC, HeaderValue::from_static("1"));
@@ -399,16 +401,21 @@ impl Pelayan {
         tambah(&self.angka.disusun, 1);
         let sudah = k.headers.remove(header::CONTENT_ENCODING).is_some();
         let padatkan = !sudah && isi.len() > 1024 && padat::layak(teks(&k.headers, header::CONTENT_TYPE));
-        let Ok((isi, etag)) = spawn_blocking(move || { let e = kunci::sidik(&isi) as u64; (if padatkan { Bytes::from(padat::gzip(&isi, 6)) } else { isi }, e) }).await else { return Hasil::Gagal("gagal memadatkan".into()) };
+        let html = !sudah && teks(&k.headers, header::CONTENT_TYPE).starts_with("text/html");
+        let etag = html.then(|| sidik::halaman(&isi)).flatten().unwrap_or_else(|| kunci::sidik(&isi) as u64);
         if padatkan || sudah { tajuk::tambah_vary(&mut k.headers); }
         let mut tajuk: Vec<_> = k.headers.iter().filter(|(n, _)| **n != header::DATE && **n != header::CONTENT_LENGTH).map(|(n, v)| (n.clone(), v.clone())).collect();
         if ragu { tajuk.push((RAGU, HeaderValue::from_static("1"))); }
         let kunci = if u.tanpa_kueri { &t.utama } else { &t.penuh };
-        let baru = Isi { status: k.status.as_u16(), tajuk, badan: isi, gzip: padatkan || sudah, tanpa_kueri: u.tanpa_kueri, waktu: kini(), segar: u.segar, basi: u.basi, etag };
+        let mut baru = Isi { status: k.status.as_u16(), tajuk, badan: isi, gzip: padatkan || sudah, tanpa_kueri: u.tanpa_kueri, waktu: kini(), segar: u.segar, basi: u.basi, etag };
         if let Some(lama) = self.simpanan.ambil(kunci).await && lama.isi.etag == etag && lama.isi.status == baru.status && lama.isi.segar == baru.segar && lama.isi.tajuk.len() == baru.tajuk.len() {
             tambah(&self.angka.tetap, 1);
             self.simpanan.masih_sama(kunci.sidik);
             return Hasil::Ada(lama.isi, "node");
+        }
+        if padatkan {
+            let b = baru.badan;
+            baru.badan = match spawn_blocking(move || padat::gzip(&b, 6)).await { Ok(b) => b.into(), Err(_) => return Hasil::Gagal("gagal memadatkan".into()) };
         }
         Hasil::Ada(self.simpanan.taruh(kunci, baru), "node")
     }

@@ -12,6 +12,7 @@ hyper = { version = "1", features = ["http1", "server", "client"] }
 hyper-util = { version = "0.1", default-features = false, features = ["tokio"] }
 httpdate = "1"
 libwebp-sys = { version = "0.14", default-features = false }
+memchr = "2"
 mozjpeg-sys = { version = "2.2", default-features = false, features = ["with_simd"] }
 ring = "0.17"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }

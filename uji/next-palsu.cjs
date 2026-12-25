@@ -17,6 +17,8 @@ exports.startServer = async ({ port, hostname, config }) => {
     const jawab = (status, t, b) => { r.writeHead(status, t); r.end(b); };
     if (j === '/__hitung/') return jawab(200, { ...dinamis, 'Content-Type': 'application/json' }, JSON.stringify({ hitung, terakhir, pantauan: process.env.PANTAUAN, pid: process.pid, compress: config.compress, flush: config.experimental.isrFlushToDisk, sebelum: globalThis.sebelumJalan, dariAtur: process.env.DARI_ATUR }));
     if (j === '/' || j.startsWith('/isr')) return jawab(200, isr(), isi(`isr ${n}`));
+    // data yang sama datang dengan urutan lain: nomor dan urutan baris RSC bergeser, isinya tidak
+    if (j.includes('/urut/')) { const b = n % 2 ? '1:["$","p",null,{"children":"$L2"}]\n2:"isi"\n' : '1:"isi"\n2:["$","p",null,{"children":"$L1"}]\n'; return jawab(200, isr(), isi(n < 4 ? 'tetap' : 'berubah') + `<script>self.__next_f.push(${JSON.stringify([1, b])})</script>`); }
     if (/^\/\d{4}\//.test(j)) return jawab(200, { ...isr(), ...(q.headers.rsc ? { 'Content-Type': 'text/x-component' } : {}) }, isi(j.includes('/sama') ? 'sama ' + (/Bingbot/.test(q.headers['user-agent']) ? 'lengkap' : 'mengalir') : `arsip ${n}`));
     if (j.startsWith('/ragu')) { const gagal = j === '/ragu-selalu/' || n > 1; if (gagal) await fetch('http://127.0.0.1:1/').catch(() => {}); return jawab(200, isr(), isi(gagal ? `salah ${n}` : 'bagus 1')); }
     if (j === '/robots.txt' || j === '/peta.xml') return jawab(200, { 'Content-Type': 'text/plain', 'Cache-Control': 'public, max-age=0, must-revalidate', 'x-nextjs-cache': 'HIT', Vary: VARY }, `robots ${n}`);

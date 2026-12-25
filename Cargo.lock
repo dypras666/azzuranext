@@ -20,6 +20,7 @@ dependencies = [
  "hyper-util",
  "libc",
  "libwebp-sys",
+ "memchr",
  "mozjpeg-sys",
  "ring",
  "rustls",
