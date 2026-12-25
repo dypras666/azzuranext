@@ -16,7 +16,9 @@ Setiap permintaan dijawab dari tempat pertama yang bisa:
 4. **Simpanan di disk**: halaman ISR, data RSC, dan gambar hasil optimasi. Isinya sudah gzip, jadi tinggal dikirim.
 5. **Node**, kalau empat di atas tidak bisa menjawab. Permintaan kembar digabung, dan bot antre di jalur terpisah.
 
-Halaman yang basi tetap langsung dikirim, lalu disusun ulang di belakang. Kalau Node atau API gagal, salinan lama dipertahankan.
+Halaman yang basi tetap langsung dikirim, lalu disusun ulang di belakang. Kalau Node atau API gagal, salinan lama dipertahankan: halaman yang disusun selagi `fetch` ke server data gagal ditandai, tidak menggantikan salinan yang bagus, dan hanya disimpan sebentar.
+
+Pengunjung dibedakan menurut User-Agent. Mesin pencari dan pratinjau tautan boleh mendapat salinan yang lebih tua (`segarBot`), sedangkan perayap lain seperti alat SEO dan pengumpul data AI cukup dengan salinan sampai 30 hari tanpa penyusunan ulang.
 
 Next.js tidak lagi menulis simpanannya sendiri ke disk. `revalidateTag` dan `revalidatePath` di aplikasi tetap berfungsi.
 
@@ -79,18 +81,38 @@ Semua grafik dan tabel angkanya ada di [uji/hasil.md](uji/hasil.md).
 | `lingkungan` | | Variabel lingkungan tambahan untuk Node |
 | `sebelum` | | Modul yang dijalankan sebelum Next.js |
 | `simpan` | | Halaman dinamis yang isinya hanya bergantung pada alamat, misalnya `{"/category/": 60}` (detik) |
-| `teruskan` | | Awalan jalur yang diserahkan ke server lain, misalnya `{"/api/": "https://api.contoh.id"}` |
+| `arsip` | `0` | Umur segar terpanjang untuk halaman yang alamatnya bertanggal, seperti `/2019/08/24/judul/` (detik). Umurnya 2% dari usia artikel. `0` berarti selalu mengikuti aplikasi |
+| `pantau` | | Alamat API yang isinya berubah setiap ada berita baru. Lihat di bawah |
+| `teruskan` | | Awalan jalur yang diserahkan ke server lain, misalnya `{"/api/": "https://api.contoh.id"}`. Kalau tujuannya punya folder, misalnya `{"/unggahan/": "https://s3.contoh.id/ember/"}`, berkasnya diambil dari folder itu |
 | `hilang` | | Server tujuan untuk `/_next/static/` yang tidak ada di sini |
 | `tidur` | `300` | Node ditidurkan setelah sepi sekian detik |
 | `tunda` | `20` | Lama menunggu halaman basi terkumpul sebelum membangunkan Node (detik) |
 | `batasRam` | `256` | Node diganti yang baru kalau RAM-nya melewati ini (MB) |
 | `batasDisk` | `500` | Batas simpanan (MB). Yang paling lama tidak dibuka dibuang dulu |
 | `serentak`, `serentakBot` | `6`, `2` | Permintaan ke Node yang boleh jalan bersamaan |
-| `segarBot` | `3600` | Bot baru memicu penyusunan ulang kalau salinannya lebih tua dari ini (detik) |
+| `segarBot` | `3600` | Mesin pencari baru memicu penyusunan ulang kalau salinannya lebih tua dari ini (detik) |
+| `jatahBot` | `0` | Halaman baru per menit untuk semua perayap. Selebihnya menunggu giliran atau dijawab 429. `0` berarti tanpa batas |
 | `folderSimpanan` | `.next/cache/azzuranext` | Letak simpanan |
 | `alamat` | `0.0.0.0` | Alamat yang didengarkan |
 
 Jangan memasukkan halaman yang membaca cookie atau tajuk pengunjung ke `simpan`, karena semua orang akan melihat salinan yang sama.
+
+### Memantau sumber data
+
+Dengan `pantau`, halaman yang lewat umurnya tidak langsung disusun ulang. Alamat ini diperiksa dulu, paling sering semenit sekali dan hanya kalau ada halaman basi yang diminta. Selama jawabannya sama, halaman lama dianggap masih berlaku dan Node tidak dibangunkan.
+
+```json
+"pantau": {
+  "alamat": "https://api.contoh.id/berita?jumlah=20",
+  "tajuk": { "x-token": "@.token" },
+  "abaikan": ["jumlah_dibaca", "diubah"],
+  "maks": 900
+}
+```
+
+- `abaikan`: kunci JSON yang sering berubah sendiri tanpa ada berita baru.
+- `maks`: halaman yang lebih tua dari ini (detik) tetap disusun ulang, untuk perubahan yang tidak terlihat di alamat itu.
+- `tajuk`: boleh kosong. Nilai berawalan `@` dibaca dari berkas di folder aplikasi.
 
 ## Sinyal
 
