@@ -178,7 +178,7 @@ const semua = [
       uji('tajuk dalam dan mode draf melewati simpanan', async () => { await minta('/lama2/'); for (const t of [{ 'x-prerender-revalidate': 'x' }, { 'x-middleware-subrequest': 'x' }, { cookie: 'a=1; __prerender_bypass=x' }, { authorization: 'Bearer x' }]) assert.equal((await minta('/lama2/', { tajuk: t })).t['x-dari'], 'node', JSON.stringify(t)); }),
     ]);
   }),
-  kelompok('aliran', { hilang: `http://127.0.0.1:${port + 500}`, teruskan: { '/api/': `http://127.0.0.1:${port + 500}`, '/unggah/': `http://127.0.0.1:${port + 500}/ember/foto/` } }, async (a, uji) => {
+  kelompok('aliran', { hilang: `http://127.0.0.1:${port + 500}`, teruskan: { '/api/': `http://127.0.0.1:${port + 500}//`, '/unggah/': `http://127.0.0.1:${port + 500}/ember/foto/` } }, async (a, uji) => {
     const { minta, kali } = a, ASAL = a.PORT + 500 + 0; await a.nyala();
     const asal = http.createServer(async (q, r) => {
       let b = ''; for await (const c of q) b += c;
@@ -408,6 +408,11 @@ const semua = [
       a.tulis('direbut', ''); assert.equal((await r).status, 200); assert.match(a.log, /EADDRINUSE/); assert.doesNotMatch(a.log, /berhenti sebelum siap/); assert.equal(a.nyalaan(), 1); assert.ok(p >= 20000 && p < 32000); c.destroy(); s.close();
     });
     await uji('build baru tidak memakai simpanan build lama', async () => { await a.padam(); a.tulis('.next/BUILD_ID', 'uji2'); await a.nyala(); assert.equal((await minta('/lama/')).t['x-dari'], 'node'); assert.equal(readdirSync(join(a.dir, '.next/cache/azzuranext')).filter((x) => x.length === 12).length, 1); });
+    await uji('BUILD_ID yang sama dengan deploymentId lain juga build baru', async () => {
+      const f = '.next/required-server-files.json', { config } = JSON.parse(readFileSync(join(a.dir, f)));
+      const dari = async (deploymentId) => { await tunggu(300); await a.padam(); a.tulis(f, { config: { ...config, deploymentId } }); await a.nyala(); return (await minta('/lama/')).t['x-dari']; };
+      assert.deepEqual([await dari(''), await dari('satu'), await dari('satu'), await dari('dua')], ['simpanan', 'node', 'simpanan', 'node']);
+    });
   }),
   kelompok('tinggal', { serentak: 1 }, async (a, uji) => {
     const { minta } = a; await a.nyala();

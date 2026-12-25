@@ -179,9 +179,11 @@ impl Atur {
 
         let nama_dist = teks(&s["dist"]).unwrap_or(".next".into());
         let dist = akar.join(&nama_dist);
-        let build = fs::read_to_string(dist.join("BUILD_ID")).map_err(|_| format!("{} bukan hasil build Next.js: BUILD_ID tidak ada", akar.display()))?.trim().to_owned();
+        let mut build = fs::read_to_string(dist.join("BUILD_ID")).map_err(|_| format!("{} bukan hasil build Next.js: BUILD_ID tidak ada", akar.display()))?.trim().to_owned();
         let wajib = json(&dist.join("required-server-files.json"))?.ok_or("required-server-files.json tidak ada. Build dengan output: 'standalone' dulu")?;
         let konfig = &wajib["config"];
+        // dengan `deploymentId`, BUILD_ID dari Next.js 16 sama di semua build
+        if let Some(d) = konfig["deploymentId"].as_str().filter(|d| !d.is_empty()) { build = format!("{build} {d}"); }
         let rute = json(&dist.join("routes-manifest.json"))?.ok_or("routes-manifest.json tidak ada")?;
 
         let (mut syarat, mut pakai_host) = (vec![], false);
@@ -235,8 +237,9 @@ impl Atur {
         let mut teruskan = vec![];
         for (k, v) in s["teruskan"].as_object().into_iter().flatten() {
             let (asal, ganti) = v.as_str().and_then(Asal::baca_url).ok_or("azzuranext.json: \"teruskan\" harus alamat server, misalnya https://www.contoh.id")?;
-            if ganti != "/" && !(ganti.ends_with('/') && k.ends_with('/') && !ganti.contains('?')) { return Err(format!("azzuranext.json: \"{k}\" di \"teruskan\" dan folder tujuannya harus sama-sama diakhiri /")); }
-            teruskan.push(Terusan { awalan: k.clone(), asal, ganti: (ganti != "/").then_some(ganti) });
+            let polos = ganti.trim_matches('/').is_empty();
+            if !polos && !(ganti.ends_with('/') && k.ends_with('/') && !ganti.contains('?')) { return Err(format!("azzuranext.json: \"{k}\" di \"teruskan\" dan folder tujuannya harus sama-sama diakhiri /")); }
+            teruskan.push(Terusan { awalan: k.clone(), asal, ganti: (!polos).then_some(ganti) });
         }
 
         let pantau = match &s["pantau"] {
