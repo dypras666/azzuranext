@@ -76,11 +76,13 @@ impl Aturan {
     /// None kalau gambarnya tidak diolah Next, atau pengolahnya bukan yang bawaan.
     pub fn baca(g: &Value) -> Option<Aturan> {
         if g["unoptimized"] == true || g["customCacheHandler"] == true || g["loader"].as_str().is_some_and(|l| l != "default") || g["loaderFile"].as_str().is_some_and(|l| !l.is_empty()) { return None; }
+        // Next.js 15 ke bawah belum mengenal larangan ke jaringan dalam. `maximumRedirects` lahir bersamanya di 16.0.
+        let ip_dalam = g["dangerouslyAllowLocalIP"] == true || g["dangerouslyAllowLocalIP"].is_null() && g["maximumRedirects"].is_null();
         let angka = |k: &str| -> Vec<u32> { g[k].as_array().into_iter().flatten().filter_map(|n| n.as_u64().map(|n| n as u32)).collect() };
         let mut jauh: Vec<Pola> = g["remotePatterns"].as_array().into_iter().flatten().filter_map(Pola::baca).collect();
         jauh.extend(g["domains"].as_array().into_iter().flatten().filter_map(|d| Some(Pola { tls: None, host: d.as_str()?.into(), bintang: 0, port: None, jalur: "/".into(), bebas: true, kueri: None })));
         Some(Aturan {
-            lebar: [angka("deviceSizes"), angka("imageSizes")].concat(), mutu: angka("qualities"), jauh, ip_dalam: g["dangerouslyAllowLocalIP"] == true, svg: g["dangerouslyAllowSVG"] == true,
+            lebar: [angka("deviceSizes"), angka("imageSizes")].concat(), mutu: angka("qualities"), jauh, ip_dalam, svg: g["dangerouslyAllowSVG"] == true,
             umur: g["minimumCacheTTL"].as_u64().unwrap_or(14400).min(SETAHUN as u64) as u32, batas: g["maximumResponseBody"].as_u64().unwrap_or(50_000_000).min(50_000_000) as usize,
             csp: g["contentSecurityPolicy"].as_str().filter(|c| !c.is_empty()).and_then(|c| HeaderValue::from_str(c).ok()), sifat: g["contentDispositionType"].as_str().unwrap_or("attachment").into(),
         })
@@ -114,7 +116,7 @@ fn akhiran(jenis: &str) -> &str { match jenis { "image/jpeg" => "jpeg", _ => jen
 mod uji {
     use super::*;
     fn aturan() -> Aturan {
-        Aturan::baca(&serde_json::json!({ "deviceSizes": [640, 960], "imageSizes": [128], "qualities": [75], "loader": "default", "loaderFile": "", "minimumCacheTTL": 100, "contentDispositionType": "attachment", "contentSecurityPolicy": "script-src 'none'",
+        Aturan::baca(&serde_json::json!({ "dangerouslyAllowLocalIP": false, "deviceSizes": [640, 960], "imageSizes": [128], "qualities": [75], "loader": "default", "loaderFile": "", "minimumCacheTTL": 100, "contentDispositionType": "attachment", "contentSecurityPolicy": "script-src 'none'",
             "remotePatterns": [{ "protocol": "https", "hostname": "s3.contoh", "pathname": "/ember/**" }, { "hostname": "**.cdn.contoh" }, { "hostname": "*.satu.contoh", "port": "" }, { "protocol": "http", "hostname": "lokal", "port": "3000", "pathname": "/a.jpg" }, { "hostname": "{a,b}.contoh" }] })).unwrap()
     }
     #[test]
@@ -128,6 +130,11 @@ mod uji {
         assert!(m("https://a.b.cdn.contoh/x.png").is_some() && m("http://a.cdn.contoh:81/x.png?v=1").is_some() && m("https://a.satu.contoh/x").is_some() && m("http://lokal:3000/a.jpg").is_some());
         for u in ["https://s3.contoh/lain/a.jpg", "http://s3.contoh/ember/a.jpg", "https://s3.contoh/ember/", "https://s3.contoh/ember/../lain/a.jpg", "https://s3.contoh/ember/%252e%252e/a.jpg", "https://cdn.contoh/x", "https://a.b.satu.contoh/x", "https://a.satu.contoh:81/x", "http://lokal:3000/b.jpg",
             "https://jahat.contoh/ember/a.jpg", "https://s3.contoh@jahat.contoh/ember/a.jpg", "https://S3.contoh/ember/a.jpg", "https://a.contoh/x", "//s3.contoh/ember/a.jpg", "/lokal.jpg", "ftp://s3.contoh/ember/a", "https://127.0.0.1/ember/a.jpg", "https://s3.contoh/ember/a%5Cb.jpg", "https://s3.contoh/ember/a.jpg%23x", "%zz"] { assert_eq!(m(u), None, "{u}"); }
+    }
+    #[test]
+    fn jaringan_dalam_menurut_versi_next() {
+        for (g, boleh) in [(serde_json::json!({ "dangerouslyAllowLocalIP": true, "maximumRedirects": 3 }), true), (serde_json::json!({ "dangerouslyAllowLocalIP": false, "maximumRedirects": 3 }), false),
+            (serde_json::json!({ "maximumRedirects": 3 }), false), (serde_json::json!({ "dangerouslyAllowLocalIP": null }), true), (serde_json::json!({}), true)] { assert_eq!(Aturan::baca(&g).unwrap().ip_dalam, boleh, "{g}"); }
     }
     #[test]
     fn ukuran_dan_mutu() {

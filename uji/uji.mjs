@@ -212,7 +212,7 @@ const semua = [
     asal.close(); asal.closeAllConnections();
     await uji('server asal mati dijawab 502', async () => assert.equal((await minta('/api/x')).status, 502));
   }),
-  ...[true, false].map((dalam) => kelompok(dalam ? 'foto' : 'foto dari jaringan dalam', { jatahBot: dalam ? 1 : 0 }, async (a, uji) => {
+  ...[true, false, undefined].map((dalam) => kelompok(dalam ? 'foto' : `foto dari jaringan dalam${dalam === false ? '' : ' di Next.js 15'}`, { jatahBot: dalam ? 1 : 0 }, async (a, uji) => {
     const S = a.PORT + 500, FOTO = png(900, 450), KECIL = png(300, 150), minta = {}, dasar = { path: '/_next/image/', formats: ['image/webp'], deviceSizes: [640, 1600], imageSizes: [128], qualities: [75], minimumCacheTTL: 5000, contentDispositionType: 'attachment', contentSecurityPolicy: "script-src 'none'", dangerouslyAllowLocalIP: dalam };
     a.tulis('.next/required-server-files.json', { config: { trailingSlash: true, basePath: '', i18n: null, experimental: {}, images: { ...dasar, remotePatterns: ['http', 'https'].map((protocol) => ({ protocol, hostname: 'localhost', port: String(S), pathname: '/ember/**' })) } } });
     const s3 = http.createServer((q, r) => {
@@ -227,7 +227,8 @@ const semua = [
     });
     await new Promise((r) => s3.listen(S, r)); await a.nyala();
     const u = (f, w = 640) => `/_next/image/?url=${encodeURIComponent(`http://localhost:${S}/ember/${f}`)}&w=${w}&q=75`, webp = { accept: 'image/avif,image/webp,*/*' }, bot = { 'user-agent': 'AhrefsBot/7.0', accept: '*/*' }, ambil = (f, tajuk, w) => a.minta(u(f, w), { tajuk });
-    if (!dalam) await uji('alamat yang menunjuk ke jaringan dalam ditolak', async () => { assert.equal((await ambil('foto1.png', webp)).status, 503); assert.deepEqual(minta, {}); await a.sampai(() => /jaringan dalam/.test(a.log)); });
+    if (dalam === undefined) await uji('Next.js 15 ke bawah belum melarangnya', async () => { const [r, b] = [await ambil('foto1.png', webp), await ambil('foto2.png', bot)]; assert.deepEqual([r.status, r.t['x-dari'], b.status, b.t['x-dari'], a.nyalaan()], [200, 'gambar', 200, 'asal', 0]); });
+    else if (!dalam) await uji('alamat yang menunjuk ke jaringan dalam ditolak', async () => { assert.equal((await ambil('foto1.png', webp)).status, 503); assert.deepEqual(minta, {}); await a.sampai(() => /jaringan dalam/.test(a.log)); });
     else await Promise.all([
       uji('foto dikecilkan tanpa Node, disimpan, dan tajuknya sama dengan Next', async () => {
         const [r, k] = await Promise.all([ambil('foto1.png', webp), ambil('foto1.png', webp)]); assert.deepEqual([r.status, k.status, minta['/ember/foto1.png']], [200, 200, 1], 'yang bersamaan dikerjakan sekali');
