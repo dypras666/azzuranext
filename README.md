@@ -19,9 +19,9 @@ Setiap permintaan dijawab dari tempat pertama yang bisa:
 
 Halaman yang basi tetap langsung dikirim, lalu disusun ulang di belakang. Kalau Node atau API gagal, salinan lama dipertahankan: halaman yang disusun selagi `fetch` ke server data gagal hanya disimpan semenit, dan baru menggantikan salinan yang bagus kalau gagalnya sudah lebih dari sejam.
 
-Pengunjung dibedakan menurut tajuknya. Mesin pencari dan pratinjau tautan boleh mendapat salinan yang lebih tua (`segarBot`), sedangkan perayap lain seperti alat SEO, pengumpul data AI, dan skrip yang menyamar sebagai Chrome cukup dengan salinan sampai 30 hari tanpa penyusunan ulang. Peta situs dan RSS tetap disegarkan untuk mereka, dengan jatah sendiri. `curl`, pemantau situs, dan pustaka HTTP juga dianggap perayap, jadi untuk memeriksa halaman dari terminal pakai `curl -A Mozilla/5.0`.
+Pengunjung dibedakan menurut tajuknya. Mesin pencari dan pratinjau tautan boleh mendapat salinan yang lebih tua (`segarBot`), sedangkan perayap lain seperti alat SEO, pengumpul data AI, dan skrip yang menyamar sebagai Chrome cukup dengan salinan sampai 30 hari tanpa penyusunan ulang. Peta situs, RSS, dan JSON tetap disegarkan untuk mereka kalau sudah lebih tua dari `segarBot`, dengan jatah sendiri. `curl`, pemantau situs, dan pustaka HTTP seperti okhttp di aplikasi Android juga dianggap perayap, jadi beri aplikasimu User-Agent sendiri, dan untuk memeriksa halaman dari terminal pakai `curl -A Mozilla/5.0`.
 
-Setelah aplikasi dibangun ulang, gambar yang sudah jadi langsung dipakai lagi, kecuali yang berasal dari `public`. Halaman lama hanya diberikan ke perayap; orang dan mesin pencari selalu mendapat halaman dari build yang baru.
+Setelah aplikasi dibangun ulang, gambar yang sudah jadi langsung dipakai lagi, kecuali gambar lokal seperti isi `public`. Halaman lama hanya diberikan ke perayap; orang dan mesin pencari selalu mendapat halaman dari build yang baru.
 
 Next.js tidak lagi menulis simpanannya sendiri ke disk. `revalidateTag` dan `revalidatePath` di aplikasi tetap berfungsi.
 
@@ -37,7 +37,7 @@ Kode Next.js hanya diganti kalau isinya persis yang dikenal (Next.js 16.5). Di v
 
 ### Gambar
 
-Aturan `images` di `next.config` tetap berlaku: ukuran, mutu, `remotePatterns`, umur simpanan, dan penolakannya sama dengan Next.js. Hasilnya WebP, atau JPEG untuk peminta yang tidak mengenal WebP. JPEG biasa dan PNG dikecilkan sambil dibaca, jadi foto besar pun hanya butuh beberapa MB RAM. JPEG bertahap harus ditampung utuh, sekitar 50 MB untuk foto 16 megapiksel, dan gambar tembus pandang yang hasilnya 4 megapiksel bisa memakai 160 MB sesaat.
+Aturan `images` di `next.config` tetap berlaku: ukuran, mutu, `remotePatterns`, umur simpanan, dan penolakannya sama dengan Next.js. Kalau aturannya berubah di build baru, gambar yang sudah jadi masih dipakai sampai umurnya habis. Hasilnya WebP, atau JPEG untuk peminta yang tidak mengenal WebP. JPEG biasa dan PNG dikecilkan sambil dibaca, jadi foto besar pun hanya butuh beberapa MB RAM. JPEG bertahap harus ditampung utuh, sekitar 50 MB untuk foto 16 megapiksel, dan gambar tembus pandang yang hasilnya 4 megapiksel bisa memakai 160 MB sesaat.
 
 - Bot yang menerima jenis gambar apa saja diberi salinan WebP yang sudah ada, atau foto aslinya kalau tidak lebih dari 512 KB.
 - Gambar dari `public`, AVIF, GIF diam, PNG berjalin, PNG untuk peminta tanpa WebP, foto CMYK, dan gambar tembus pandang yang hasilnya di atas 4 megapiksel masih dikerjakan Node.
@@ -132,8 +132,8 @@ Semuanya boleh tidak diisi. Letaknya di berkas `azzuranext.json` di folder aplik
 | `gambar` | `true` | Gambar dikecilkan di Rust. `false` berarti semuanya lewat Node |
 | `tambal` | `true` | Next.js diringankan saat dimuat. `false` berarti dijalankan apa adanya |
 | `serentak`, `serentakBot` | `6`, `2` | Permintaan ke Node yang boleh jalan bersamaan |
-| `segarBot` | `3600` | Mesin pencari baru memicu penyusunan ulang kalau salinannya lebih tua dari ini (detik) |
-| `jatahBot` | `0` | Halaman yang boleh disusun per menit untuk semua perayap. Selebihnya mendapat salinan lama, menunggu giliran, atau dijawab 429. `0` berarti tanpa batas |
+| `segarBot` | `3600` | Mesin pencari baru memicu penyusunan ulang kalau salinannya lebih tua dari ini (detik). Berlaku juga untuk peta situs, RSS, dan JSON yang diminta perayap |
+| `jatahBot` | `0` | Halaman yang boleh disusun per menit untuk semua perayap. Peta situs, RSS, dan JSON punya jatah sendiri yang sama besarnya. Selebihnya mendapat salinan lama, menunggu giliran, atau dijawab 429. `0` berarti tanpa batas |
 | `folderSimpanan` | `.next/cache/azzuranext` | Letak simpanan. Kalau folder aplikasi diganti utuh tiap deploy, taruh di luarnya supaya gambar yang sudah jadi tidak ikut hilang |
 | `dist` | `.next` | Folder hasil build, kalau `distDir` di `next.config` diubah |
 | `alamat` | `0.0.0.0` | Alamat yang didengarkan. Boleh juga lewat `AZN_ALAMAT`. Port-nya diambil dari `PORT`, bawaannya 3000 |

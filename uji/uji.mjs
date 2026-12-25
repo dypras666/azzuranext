@@ -255,7 +255,7 @@ const semua = [
     });
     s3.close(); s3.closeAllConnections();
   })),
-  kelompok('basi', {}, async (a, uji) => {
+  kelompok('basi', { teruskan: { '/unggah/': `http://127.0.0.1:${port + 500}/ember/` } }, async (a, uji) => {
     const { minta, kali } = a; await a.nyala();
     await Promise.all([
       uji('bot diberi salinan basi tanpa menyusun ulang', async () => {
@@ -269,12 +269,17 @@ const semua = [
       }),
     ]);
     await uji('build baru: foto dan salinan untuk perayap tidak disusun lagi', async () => {
-      const w = { accept: 'image/webp,*/*' }, g = '/_next/image/?url=https%3A%2F%2Fcontoh.id%2Fwaris.png&w=640&q=75', lokal = '/_next/image/?url=%2Flogo.png&w=640&q=75', unggah = '/_next/image/?url=%2Funggah%2Fb.png&w=640&q=75', f = (await minta(g, { tajuk: w })).mentah, x = nomor(await minta('/lama9/')); await minta('/rss9/'); await minta('/robots.txt'); for (const u of [lokal, unggah]) await minta(u, { tajuk: w }); await tunggu(400); await a.padam();
-      a.tulis('.next/BUILD_ID', 'uji2'); await a.nyala(); await tunggu(600); const ahrefs = { 'user-agent': 'AhrefsBot/7.0' };
+      const w = { accept: 'image/webp,*/*' }, g = '/_next/image/?url=https%3A%2F%2Fcontoh.id%2Fwaris.png&w=640&q=75', dari = (u) => `/_next/image/?url=${encodeURIComponent(u)}&w=640&q=75`, lokal = ['/logo.png', '/a%20b.png', '/dihapus.png'].map(dari), tetap = ['/unggah/b.png', '/_next/static/media/c.1a2b.png'].map(dari), f = (await minta(g, { tajuk: w })).mentah, x = nomor(await minta('/lama9/')); for (const j of ['/rss9/', '/rss-mati/', '/robots.txt']) await minta(j); for (const u of [...lokal, ...tetap]) await minta(u, { tajuk: w }); await tunggu(400); await a.padam();
+      a.tulis('.next/BUILD_ID', 'uji2'); await a.nyala({ GAGAL_NYALA: '1' }); const ahrefs = { 'user-agent': 'AhrefsBot/7.0' };
+      // yang lama selesai dikumpulkan begitu folder build sebelumnya hilang
+      await a.sampai(() => readdirSync(join(a.dir, '.next/cache/azzuranext')).filter((x) => x.length === 12).length === 1); await tunggu(600);
+      const mati = async (j) => { const r = await minta(j, { tajuk: ahrefs }); assert.deepEqual([r.status, r.t['x-dari'], r.t['cache-control']], [200, 'simpanan-lama', 'private, no-store'], `${j} tetap ada walau Node gagal`); };
+      await mati('/rss9/'); await mati('/robots.txt'); await a.padam(); await a.nyala({ DATA_MATI: '1' }); await tunggu(600);
       const r = await minta('/lama9/', { tajuk: ahrefs }); assert.deepEqual([nomor(r), r.t['x-dari'], r.t['cache-control']], [x, 'simpanan-lama', 'private, no-store']); const b = await minta(g, { tajuk: w }); assert.equal(b.t['x-dari'], 'simpanan'); assert.ok(b.mentah.equals(f)); assert.equal(a.nyalaan(), 0);
       assert.equal((await minta('/lama9/')).t['x-dari'], 'node', 'pembaca mendapat susunan baru'); assert.equal((await minta('/lama9/', { tajuk: ahrefs })).t['x-dari'], 'simpanan');
       for (const d of ['node', 'simpanan']) for (const j of ['/rss9/', '/robots.txt']) assert.equal((await minta(j, { tajuk: ahrefs })).t['x-dari'], d, `${j} dari build lama disusun lagi juga demi perayap`);
-      for (const [u, d] of [[lokal, 'node'], [unggah, 'simpanan']]) assert.equal((await minta(u, { tajuk: w })).t['x-dari'], d, 'hanya gambar dari public yang bisa berganti isi dengan nama yang sama');
+      await mati('/rss-mati/'); assert.equal((await minta('/rss-mati/')).status, 500);
+      for (const [daftar, d] of [[lokal, 'node'], [tetap, 'simpanan']]) for (const u of daftar) assert.equal((await minta(u, { tajuk: w })).t['x-dari'], d, `${u}: isi public bisa berganti dengan nama yang sama`);
     });
     if (LINUX) await uji('SIGHUP membuat semua simpanan disusun ulang', async () => { await minta('/lama3/'); await tunggu(1100); a.proses.kill('SIGHUP'); await tunggu(100); const r = await minta('/lama3/'); assert.equal(r.t['x-nextjs-cache'], 'STALE'); await tunggu(300); assert.equal(nomor(await minta('/lama3/')), 2); });
     if (LINUX) await uji('revalidateTag di aplikasi langsung terlihat', async () => { await minta('/lama4/'); await tunggu(1100); a.proses.kill('SIGUSR2'); await tunggu(100); const r = await minta('/lama4/'); assert.equal(nomor(r), 2); assert.equal(r.t['x-dari'], 'node'); });

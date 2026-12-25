@@ -50,6 +50,7 @@ exports.startServer = async ({ port, hostname, config }) => {
     if (j === '/pindah/') return jawab(308, { ...isr(), Location: n === 1 ? '/a/' : '/b/' }, 'pindah');
     if (/^\/\d{4}\//.test(j)) return jawab(200, { ...isr(), ...(q.headers.rsc ? { 'Content-Type': 'text/x-component' } : {}) }, isi(j.includes('/sama') ? 'sama ' + (/Bingbot/.test(q.headers['user-agent']) ? 'lengkap' : 'mengalir') : `arsip ${n}`));
     if (j === '/robots.txt' || j === '/peta.xml') return jawab(200, { 'Content-Type': 'text/plain', 'Cache-Control': 'public, max-age=0, must-revalidate', 'x-nextjs-cache': 'HIT', Vary: VARY }, `robots ${n}`);
+    if (j === '/rss-mati/' && process.env.DATA_MATI) return jawab(500, dinamis, 'server data mati');
     if (j.startsWith('/rss')) return jawab(200, { 'Content-Type': 'application/xml', 'Cache-Control': 's-maxage=100' }, `<a>${q.headers['x-forwarded-host'] || q.headers.host} ${n}</a>`);
     if (j === '/potong/' || j === '/potong.mp4') return q.headers.range ? jawab(206, { 'Content-Type': 'video/mp4', 'Cache-Control': 's-maxage=100', 'Content-Range': 'bytes 0-9/4000' }, 'x'.repeat(10)) : jawab(200, { 'Content-Type': 'video/mp4', 'Cache-Control': 's-maxage=100' }, 'x'.repeat(4000));
     if (j === '/tetap/') return jawab(200, isr(), isi('selalu sama'));

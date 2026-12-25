@@ -108,12 +108,12 @@ fn foto_salah(s: StatusCode) -> Response<Badan> { polos(s, "text/plain; charset=
 fn dijaga(awal: Option<Bytes>, sisa: Incoming, jaga: Jaga) -> Badan { Badan::Alir { awal, sisa, arus: Some(jaga.arus.clone()), jaga: Some(Box::new(jaga)) } }
 /// Gangguan sesaat di Node atau server data, bukan kabar tentang halamannya. Selain itu, jawaban yang tidak bisa disimpan berarti salinan lamanya dibuang.
 fn sesaat(s: StatusCode) -> bool { s.is_server_error() || matches!(s.as_u16(), 408 | 413 | 414 | 421 | 429 | 431) }
-/// Peta situs, RSS, dan robots.txt dibaca program demi kabar terbaru, jadi perayap pun tidak diberi salinan yang terlalu tua.
+/// Peta situs, RSS, JSON, dan data lain dibaca program demi kabar terbaru, jadi perayap pun tidak diberi salinan yang terlalu tua.
 fn umpan(i: &Isi) -> bool {
     let j = i.tajuk.iter().find(|(n, _)| n == header::CONTENT_TYPE).and_then(|(_, v)| v.to_str().ok()).unwrap_or("");
-    i.status == 200 && !j.starts_with("image/") && !j.contains("html") && (j.contains("xml") || j.contains("feed+json") || j.starts_with("text/plain"))
+    i.status == 200 && !["text/html", "application/xhtml", "text/x-component", "image/"].iter().any(|x| j.starts_with(x))
 }
-/// Host yang hilang, ganda, atau janggal ditolak Node. Permintaan seperti itu boleh dijawab dari simpanan, tetapi tidak boleh mengubahnya.
+/// Host yang hilang ditolak Node, dan yang ganda atau janggal bisa mengacaukan aplikasinya. Permintaan seperti itu boleh dijawab dari simpanan, tetapi tidak boleh mengubahnya.
 fn alamat_wajar(t: &HeaderMap) -> bool {
     let sah = |v: &HeaderValue, lain: &[u8]| v.as_bytes().iter().all(|c| c.is_ascii_alphanumeric() || b".-:[]_".contains(c) || lain.contains(c));
     let mut host = t.get_all(header::HOST).iter();
@@ -227,11 +227,11 @@ impl Pelayan {
             let cukup = !x.usang && !x.isi.ragu() && umur < match siapa { Peminta::Pencari if ada => a.segar_bot.max(arsip), Peminta::Perayap => a.segar_bot.max(if umpan { 0 } else if ada { 30 * HARI } else { HARI }), _ => 0 };
             if cukup || umur <= segar.saturating_add(x.isi.basi) {
                 // menyegarkan demi perayap juga memakai jatahnya
-                let cukup = cukup || siapa == Peminta::Perayap && !if umpan { &self.laju_umpan } else { &self.laju }.langsung();
-                if !cukup && alamat_wajar(t) { self.segarkan(tugas, *sidik); }
+                let segarkan = !cukup && alamat_wajar(t) && (siapa != Peminta::Perayap || if umpan { &self.laju_umpan } else { &self.laju }.langsung());
+                if segarkan { self.segarkan(tugas, *sidik); }
                 tambah(&self.angka.basi, 1);
                 let j = self.sajikan(&x.isi, "STALE", "simpanan-basi", t);
-                return if cukup { khusus_bot(j) } else { j };
+                return if segarkan || siapa == Peminta::Orang { j } else { khusus_bot(j) };
             }
             if !x.usang && !x.isi.ragu() && self.masih_berlaku(x.waktu).await { tambah(&self.angka.simpanan, 1); return self.sajikan(&x.isi, "HIT", "simpanan", t); }
             if self.simpanan.ditunda(*sidik) { tambah(&self.angka.basi, 1); return self.sajikan(&x.isi, "STALE", "simpanan-darurat", t); }
@@ -241,7 +241,7 @@ impl Pelayan {
         // robots.txt dan peta situs bawaan hanya beberapa, dan memang dibuat untuk perayap, jadi tidak dibatasi
         if siapa == Peminta::Perayap && tugas.paksa.is_none_or(|u| !u.tanpa_kueri) {
             let lama = if temu.is_none() && tugas.ragam == Ragam::Halaman { self.halaman_lama(&tugas).await } else { None };
-            // Peta situs dan RSS lain disusun lagi selama jatahnya sendiri masih ada.
+            // Peta situs lain, RSS, dan JSON disusun lagi selama jatahnya sendiri masih ada.
             if !(temu.as_ref().map(|(x, _)| &x.isi).or(lama.as_ref()).is_some_and(|i| umpan(i)) && self.laju_umpan.langsung()) {
                 // halaman dari build sebelumnya sudah cukup untuk perayap
                 if let Some(i) = &lama { tambah(&self.angka.basi, 1); return khusus_bot(self.sajikan(i, "STALE", "simpanan-lama", t)); }
@@ -257,6 +257,7 @@ impl Pelayan {
         }
         let ((kepala, _), bot) = (p.into_parts(), siapa != Peminta::Orang);
         let ulang = bersama.then(|| Tugas { isr: false, kueri, ..tugas.clone() });
+        let cadangan = (siapa == Peminta::Perayap && temu.is_none() && tugas.ragam == Ragam::Halaman).then(|| tugas.clone());
         let hasil = match (self.susun(tugas, kepala.headers.clone(), bot).await, ulang) {
             // Halaman yang tadinya sama untuk semua orang ternyata sekarang bergantung pada pemintanya: salinannya dibuang, lalu diminta lagi atas nama peminta ini.
             (Hasil::Lewat(x), Some(t)) if !sesaat(x.status()) => {
@@ -267,14 +268,15 @@ impl Pelayan {
             }
             (h, _) => h,
         };
-        match hasil {
-            Hasil::Ada(i, dari) => self.sajikan(&i, "MISS", dari, &kepala.headers),
-            Hasil::Lewat(x) => { tambah(&self.angka.lewat, 1); self.alirkan(*x, &kepala.headers, &kepala.method) }
-            Hasil::Gagal(e) => {
-                tambah(&self.angka.gagal, 1);
-                eprintln!("{} gagal disusun: {e}", kepala.uri.path());
-                match temu { Some((x, s)) => { self.simpanan.batal_antre(s, COBA_LAGI); self.sajikan(&x.isi, "STALE", "simpanan-darurat", &kepala.headers) } None => repot() }
-            }
+        if let Hasil::Gagal(e) = &hasil { tambah(&self.angka.gagal, 1); eprintln!("{} gagal disusun: {e}", kepala.uri.path()); }
+        // Node atau server data bermasalah setelah build baru: untuk perayap, salinan dari build sebelumnya masih lebih berguna.
+        let gangguan = match &hasil { Hasil::Gagal(_) => true, Hasil::Lewat(x) => sesaat(x.status()), Hasil::Ada(..) => false };
+        if gangguan && let Some(c) = cadangan && let Some(i) = self.halaman_lama(&c).await { tambah(&self.angka.basi, 1); return khusus_bot(self.sajikan(&i, "STALE", "simpanan-lama", &kepala.headers)); }
+        match (hasil, temu) {
+            (Hasil::Ada(i, dari), _) => self.sajikan(&i, "MISS", dari, &kepala.headers),
+            (Hasil::Lewat(x), _) => { tambah(&self.angka.lewat, 1); self.alirkan(*x, &kepala.headers, &kepala.method) }
+            (Hasil::Gagal(_), Some((x, s))) => { self.simpanan.batal_antre(s, COBA_LAGI); self.sajikan(&x.isi, "STALE", "simpanan-darurat", &kepala.headers) }
+            (Hasil::Gagal(_), None) => repot(),
         }
     }
 
@@ -287,9 +289,9 @@ impl Pelayan {
 
     async fn cari(&self, t: &Tugas) -> Option<(Temu, u128)> {
         if let Some(x) = self.simpanan.ambil(&t.utama).await { return Some((x, t.utama.sidik)); }
-        // Foto dari build sebelumnya masih berlaku, kecuali yang berasal dari `public`: isinya bisa berganti dengan nama yang sama.
-        let berganti = || t.kueri.as_deref().is_some_and(|k| k.split('&').filter_map(|x| x.strip_prefix("url=").and_then(jalur::buka_persen)).any(|n| self.berkas.get(n.split('?').next().unwrap_or("")).is_some_and(|b| !b.abadi)));
-        if matches!(t.ragam, Ragam::Gambar(_)) && !berganti() { self.simpanan.wariskan(&t.penuh).await; }
+        // Foto dari build sebelumnya masih berlaku. Gambar lokal tidak, karena isi `public` bisa berganti dengan nama yang sama, kecuali impor statis dan unggahan di `teruskan`.
+        let berganti = |u: &str| jalur::buka_persen(u).is_none_or(|u| u.starts_with('/') && !u.contains("/_next/static/") && !self.atur.teruskan.iter().any(|x| u.starts_with(x.awalan.as_str())));
+        if matches!(t.ragam, Ragam::Gambar(_)) && !t.kueri.as_deref().is_some_and(|k| k.split('&').filter_map(|x| x.strip_prefix("url=")).any(berganti)) { self.simpanan.wariskan(&t.penuh).await; }
         self.simpanan.ambil(&t.penuh).await.map(|x| (x, t.penuh.sidik))
     }
 
@@ -737,7 +739,7 @@ mod uji {
         for s in [500, 503, 429, 431] { assert!(sesaat(StatusCode::from_u16(s).unwrap()), "{s}"); }
         for s in [200, 308, 400, 401, 403, 404, 410, 422] { assert!(!sesaat(StatusCode::from_u16(s).unwrap()), "{s}"); }
         let isi = |status, j| Isi { status, tajuk: vec![(header::CONTENT_TYPE, HeaderValue::from_static(j))], badan: Bytes::new(), gzip: false, tanpa_kueri: false, waktu: 0, segar: 0, basi: 0, etag: 0 };
-        for j in ["application/xml", "application/rss+xml; charset=utf-8", "text/plain; charset=utf-8", "application/feed+json"] { assert!(umpan(&isi(200, j)) && !umpan(&isi(404, j)), "{j}"); }
-        for j in ["text/html; charset=utf-8", "application/xhtml+xml", "image/svg+xml", "application/json", "text/x-component"] { assert!(!umpan(&isi(200, j)), "{j}"); }
+        for j in ["application/xml", "application/rss+xml; charset=utf-8", "text/plain; charset=utf-8", "application/json", "text/calendar"] { assert!(umpan(&isi(200, j)) && !umpan(&isi(404, j)), "{j}"); }
+        for j in ["text/html; charset=utf-8", "application/xhtml+xml", "image/svg+xml", "text/x-component"] { assert!(!umpan(&isi(200, j)), "{j}"); }
     }
 }
