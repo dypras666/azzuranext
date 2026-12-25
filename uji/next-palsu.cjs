@@ -32,7 +32,7 @@ exports.startServer = async ({ port, hostname, config }) => {
     terakhir[j] = { tajuk: q.headers, url: q.url, cara: q.method };
     if (/^\/(data-lambat|siaran|macet)/.test(j)) { puncak = Math.max(puncak, ++jalan); r.once('close', () => jalan--); }
     const jawab = (status, t, b) => { r.writeHead(status, t); r.end(b); };
-    if (j === '/__hitung/') return jawab(200, { ...dinamis, 'Content-Type': 'application/json' }, JSON.stringify({ hitung, terakhir, jalan, puncak, ragu: globalThis.__aznJalan?.ragu(), pantauan: process.env.PANTAUAN, pid: process.pid, compress: config.compress, flush: config.experimental.isrFlushToDisk, simpanan: config.cacheHandler, sebelum: globalThis.sebelumJalan, dariAtur: process.env.DARI_ATUR }));
+    if (j === '/__hitung/') return jawab(200, { ...dinamis, 'Content-Type': 'application/json' }, JSON.stringify({ hitung, terakhir, jalan, puncak, ragu: globalThis.__aznJalan?.ragu(), pantauan: process.env.PANTAUAN, pid: process.pid, compress: config.compress, flush: config.experimental.isrFlushToDisk, sebelum: globalThis.sebelumJalan, dariAtur: process.env.DARI_ATUR }));
     if (j === '/' || j.startsWith('/isr')) return jawab(200, isr(), isi(`isr ${n}`));
     // data yang sama datang dengan urutan lain: nomor dan urutan baris RSC bergeser, isinya tidak
     if (j.includes('/urut/')) { const b = n % 2 ? '1:["$","p",null,{"children":"$L2"}]\n2:"isi"\n' : '1:"isi"\n2:["$","p",null,{"children":"$L1"}]\n'; return jawab(200, isr(), isi(n < 4 ? 'tetap' : 'berubah') + `<script>self.__next_f.push(${JSON.stringify([1, b])})</script>`); }
@@ -43,6 +43,7 @@ exports.startServer = async ({ port, hostname, config }) => {
     if (/^\/(\d{4}\/.*)?lambat/.test(j)) { await tunggu(500); return jawab(200, isr(100), isi(`lambat ${n}`)); }
     if (j.startsWith('/tinggal/')) { await tinggalkan(j.split('/')[2]); return jawab(200, dinamis, `ragu ${globalThis.__aznJalan.ragu()}`); }
     if (j === '/jadi-dinamis/') return n === 1 ? jawab(200, { ...isr(), 'Cache-Control': 's-maxage=1' }, isi('untuk semua')) : jawab(200, dinamis, isi(`untuk ${q.headers.cookie || 'tamu'} ${q.url}`));
+    if (j === '/revalidasi/') { const { default: K } = await import(require('node:url').pathToFileURL(config.cacheHandler).href), k = new K({ a: 1 }); await k.revalidateTag(['t']); return jawab(200, dinamis, JSON.stringify({ tag: globalThis.tagTerakhir, o: k.o, sama: new K({ a: 1 }).revalidateTag === k.revalidateTag })); }
     if (j === '/terbit/') return n === 1 ? jawab(404, isr(), isi('belum ada')) : jawab(200, isr(), isi('sudah terbit'));
     if (j === '/pindah/') return jawab(308, { ...isr(), Location: n === 1 ? '/a/' : '/b/' }, 'pindah');
     if (/^\/\d{4}\//.test(j)) return jawab(200, { ...isr(), ...(q.headers.rsc ? { 'Content-Type': 'text/x-component' } : {}) }, isi(j.includes('/sama') ? 'sama ' + (/Bingbot/.test(q.headers['user-agent']) ? 'lengkap' : 'mengalir') : `arsip ${n}`));

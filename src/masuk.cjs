@@ -9,16 +9,16 @@ process.chdir(akar);
 const { config: atur } = JSON.parse(fs.readFileSync(dist + 'required-server-files.json', 'utf8'));
 atur.distDir = './' + process.env.AZN_DIST;
 Object.assign(atur, { compress: false, generateEtags: false, cacheMaxMemorySize: Math.min(atur.cacheMaxMemorySize ?? 8388608, 8388608) });
-// Halaman yang sebagian jadi (cacheComponents) disegarkan Next dari simpanannya sendiri di disk, jadi simpanan itu tidak diganti.
-const sebagian = atur.cacheComponents || atur.experimental?.cacheComponents || atur.experimental?.ppr;
+// Simpanan buatan aplikasi dipakai apa adanya. Begitu juga simpanan bawaan kalau halamannya boleh sebagian jadi (cacheComponents), karena Next menyegarkannya dari sana.
+const sebagian = atur.cacheComponents || atur.experimental?.cacheComponents || atur.experimental?.ppr, { cacheHandler: punya } = atur, milikSendiri = !punya && !sebagian;
 atur.experimental = { ...atur.experimental, ...(sebagian ? {} : { isrFlushToDisk: false }), preloadEntriesOnStart: false, imgOptConcurrency: 1, imgOptOperationCache: false };
 
 // Modul Next.js diminta atas nama server.js, sama seperti aslinya.
 const pangkal = new Modul(path.join(akar, 'server.js'));
 pangkal.filename = pangkal.id;
 pangkal.paths = Modul._nodeModulePaths(akar);
-const milikSendiri = !atur.cacheHandler && !sebagian;
-if (milikSendiri) atur.cacheHandler = path.join(__dirname, 'ingat.cjs');
+if (punya) globalThis.__aznSimpanan = punya.startsWith('file:') ? punya : pathToFileURL(path.resolve(dist, punya)).href;
+atur.cacheHandler = path.join(__dirname, milikSendiri ? 'ingat.cjs' : 'terusan.mjs');
 let catat;
 if (process.env.AZN_TAMBAL === '0') {
   Modul.enableCompileCache?.(kode);
@@ -26,7 +26,7 @@ if (process.env.AZN_TAMBAL === '0') {
 } else {
   const next = path.join(Modul._resolveFilename(MULAI, pangkal), '../../..') + path.sep, { tambal, bawaan } = require('./tambal.cjs');
   bawaan();
-  // Tambalannya mengandalkan ingat.cjs, jadi situs yang membawa cacheHandler sendiri memakai kode Next.js apa adanya.
+  // Tambalannya mengandalkan ingat.cjs, jadi aplikasi yang simpanannya tidak diganti memakai kode Next.js apa adanya.
   catat = require('./muat.cjs')({ akar: pangkal, dist, next, kode, tambal: milikSendiri ? tambal(pangkal) : tambal() });
 }
 // Kode jadinya ditulis sekali per build, setelah halaman-halaman utama sempat dijalankan.

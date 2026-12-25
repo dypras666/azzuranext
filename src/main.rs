@@ -72,7 +72,7 @@ async fn jalan(a: atur::Atur) -> Result<(), String> {
     let dengar = TcpListener::bind((a.alamat.as_str(), a.port)).await.map_err(|e| format!("port {} tidak bisa dibuka: {e}", a.port))?;
     let simpanan = simpan::Simpanan::buka(&a.simpanan, &a.build, a.batas_disk).map_err(|e| format!("{} tidak bisa ditulis: {e}", a.simpanan.display()))?;
     let skrip = a.simpanan.join("masuk.cjs");
-    for (nama, isi) in [("masuk.cjs", include_str!("masuk.cjs")), ("muat.cjs", include_str!("muat.cjs")), ("tambal.cjs", include_str!("tambal.cjs")), ("ingat.cjs", include_str!("ingat.cjs"))] {
+    for (nama, isi) in [("masuk.cjs", include_str!("masuk.cjs")), ("muat.cjs", include_str!("muat.cjs")), ("tambal.cjs", include_str!("tambal.cjs")), ("ingat.cjs", include_str!("ingat.cjs")), ("terusan.mjs", include_str!("terusan.mjs"))] {
         let p = a.simpanan.join(nama);
         // ditulis hanya kalau berubah, supaya microSD tidak kerja sia-sia
         if std::fs::read(&p).ok().as_deref() != Some(isi.as_bytes()) { std::fs::write(&p, isi).map_err(|e| format!("{} tidak bisa ditulis: {e}", p.display()))?; }

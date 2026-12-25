@@ -366,10 +366,15 @@ const semua = [
       assert.match((await minta(j + '?q=mobil', { tajuk: { cookie: 'nama=budi' } })).teks, /untuk nama=budi \/jadi-dinamis\/\?q=mobil/); assert.ok(Date.now() - m < 2000, `${Date.now() - m} ms`); assert.match((await minta(j)).teks, /untuk tamu/); assert.equal(await a.kali(j), 4);
     });
   }),
-  kelompok('sebagian', {}, async (a, uji) => {
-    const f = '.next/required-server-files.json', c = JSON.parse(readFileSync(join(a.dir, f), 'utf8')); c.config.cacheComponents = true; a.tulis(f, c); await a.nyala();
-    await uji('simpanan Next dibiarkan kalau halamannya boleh sebagian jadi', async () => { const h = await a.hitung(); assert.deepEqual([h.flush, h.simpanan, h.compress], [true, undefined, false]); });
-  }),
+  ...[['sebagian', { cacheComponents: true }, 'bawaan'], ['simpanan sendiri', { cacheHandler: '../simpanan-saya.mjs' }, 'punya']].map(([nama, ubah, asal]) => kelompok(nama, {}, async (a, uji) => {
+    const { minta } = a, f = '.next/required-server-files.json', c = JSON.parse(readFileSync(join(a.dir, f), 'utf8')); Object.assign(c.config, ubah); a.tulis(f, c);
+    a.tulis('node_modules/next/dist/server/lib/incremental-cache/file-system-cache.js', `exports.default = class { constructor(o) { this.o = o; } async revalidateTag(t) { globalThis.tagTerakhir = ['bawaan', t]; } };`);
+    a.tulis('simpanan-saya.mjs', `let satu; export default class { constructor(o) { if (satu) return satu; satu = this; this.o = o; } async revalidateTag(t) { globalThis.tagTerakhir = ['punya', t]; } }`); await a.nyala();
+    await uji('simpanan aplikasi tidak diganti, tetapi revalidateTag-nya langsung terlihat', async () => {
+      await minta('/lama/'); assert.equal((await a.hitung()).flush, asal === 'bawaan'); assert.deepEqual(JSON.parse((await minta('/revalidasi/')).teks), { tag: [asal, ['t']], o: { a: 1 }, sama: asal === 'punya' });
+      if (LINUX) { await tunggu(100); const r = await minta('/lama/'); assert.deepEqual([nomor(r), r.t['x-dari']], [2, 'node']); }
+    });
+  })),
   kelompok('datar', {}, async (a, uji) => {
     const { minta } = a, f = '.next/required-server-files.json', c = JSON.parse(readFileSync(join(a.dir, f), 'utf8')); c.config.trailingSlash = false; a.tulis(f, c);
     a.tulis('.next/routes-manifest.json', { redirects: [], headers: [{ source: '/(.*)' }], rewrites: { beforeFiles: [], afterFiles: [], fallback: [] } }); a.tulis('.next/prerender-manifest.json', { routes: {}, dynamicRoutes: { '/[slug]': { dataRoute: '/[slug].rsc' } } }); a.tulis('public/potong.mp4', 'x'); await a.nyala();
