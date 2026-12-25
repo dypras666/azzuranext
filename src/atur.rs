@@ -38,7 +38,7 @@ pub struct Pantauan { pub asal: Asal, pub jalur: String, pub tajuk: Vec<(HeaderN
 
 /// Pola rute Next.js yang dibaca longgar: lebih baik mengira kena daripada terlewat.
 #[derive(Debug, PartialEq)]
-pub struct Pola { awalan: String, persis: bool, kecuali: Vec<String> }
+pub struct Pola { awalan: String, persis: bool, kecuali: Vec<String>, akhiran: String }
 
 impl Pola {
     fn baca(pola: &str) -> Pola {
@@ -47,14 +47,19 @@ impl Pola {
         if let Some(x) = pola.strip_prefix("/((?!") && let Some((isi, _)) = x.split_once(')') {
             kecuali = isi.split('|').map(|s| s.replace('\\', "")).filter(|s| !s.is_empty() && !s.contains(['(', '[', '*', '$', '+', '^', '?'])).map(|s| format!("/{s}")).collect();
         }
-        Pola { awalan: awalan_pola(pola), persis: !pola.contains(KHUSUS), kecuali }
+        // Bagian tetap di belakang parameter terakhir. Yang bentuknya tidak sederhana diabaikan.
+        let sisa = pola.rfind([':', '(', '*', '{', '[', '?', '+', ')', '}', ']']).map_or("", |i| if pola[i..].starts_with(':') { pola[i + 1..].trim_start_matches(|c: char| c.is_ascii_alphanumeric() || c == '_') } else { &pola[i + 1..] });
+        let akhiran = if sisa.bytes().all(|c| c.is_ascii_alphanumeric() || b"/-_.~".contains(&c)) { sisa.trim_end_matches('/').to_ascii_lowercase() } else { String::new() };
+        Pola { awalan: awalan_pola(pola), persis: !pola.contains(KHUSUS), kecuali, akhiran }
     }
-    fn semua() -> Pola { Pola { awalan: String::new(), persis: false, kecuali: vec![] } }
+    fn semua() -> Pola { Pola { awalan: String::new(), persis: false, kecuali: vec![], akhiran: String::new() } }
     pub fn kena(&self, jalur: &str) -> bool {
         let j = jalur.to_ascii_lowercase();
         if self.persis { let j = j.trim_end_matches('/'); return j == self.awalan || j.strip_suffix("/index") == Some(&self.awalan); }
         j.starts_with(&self.awalan) && !self.kecuali.iter().any(|k| jalur.starts_with(k.as_str()))
     }
+    /// Ujungnya juga cocok. Dipisah dari `kena` karena pola middleware boleh berekor `.json` atau `.rsc`.
+    fn ujung(&self, jalur: &str) -> bool { jalur.contains('%') || jalur.trim_end_matches('/').to_ascii_lowercase().ends_with(&self.akhiran) }
 }
 
 /// Aturan bersyarat (`has`/`missing`): kalau permintaan membawa kuncinya, jawabannya bisa berbeda dan tidak boleh lewat simpanan.
@@ -116,8 +121,10 @@ pub struct Atur {
     pub rute: HashMap<String, (u32, u32)>,
     /// Semua rute aplikasi, untuk mengenali halaman ISR dari alamatnya.
     halaman: Vec<Rute>,
-    /// Jalur yang bisa dialihkan next.config sebelum sampai ke halamannya.
-    alih: Vec<Pola>,
+    /// Jalur yang bisa dialihkan next.config sebelum sampai ke halamannya, dan host yang disyaratkannya.
+    alih: Vec<(Pola, Option<String>)>,
+    /// `trailingSlash`: alamat yang ujungnya lain masih akan dialihkan Next.
+    berujung_miring: bool,
 }
 
 const REDIRECT_BERKAS: &str = r"/:file((?!\.well-known(?:/.*)?)(?:[^/]+/)*[^/]+\.\w+)/";
@@ -163,7 +170,8 @@ impl Atur {
         }
         // Aturan bersyarat tidak perlu dicatat: permintaan yang membawa kuncinya sudah dilewatkan ke Node oleh `syarat`. Kecuali syarat host, yang tidak diperiksa di sana.
         let alih = [&rute["redirects"], &rute["rewrites"], &rute["rewrites"]["beforeFiles"], &rute["rewrites"]["afterFiles"]].iter().flat_map(|v| v.as_array().into_iter().flatten())
-            .filter(|a| a["internal"] != true && !a["has"].as_array().is_some_and(|h| h.iter().any(|h| h["type"] != "host"))).filter_map(|a| a["source"].as_str()).map(Pola::baca).collect();
+            .filter(|a| a["internal"] != true && !a["has"].as_array().is_some_and(|h| h.iter().any(|h| h["type"] != "host")))
+            .filter_map(|a| Some((Pola::baca(a["source"].as_str()?), a["has"][0]["value"].as_str().filter(|h| h.bytes().all(|c| c.is_ascii_alphanumeric() || b"-.".contains(&c))).map(str::to_ascii_lowercase)))).collect();
         let sumber: Vec<&str> = rute["redirects"].as_array().into_iter().flatten().filter(|a| a["internal"] == true).filter_map(|a| a["source"].as_str()).collect();
         let basis = konfig["basePath"].as_str().unwrap_or("").to_owned();
         let garis_miring = konfig["trailingSlash"] == true && basis.is_empty() && konfig["i18n"].is_null() && sumber.contains(&REDIRECT_BERKAS) && sumber.contains(&REDIRECT_HALAMAN);
@@ -186,7 +194,9 @@ impl Atur {
         // Halaman ISR disebut di prerender-manifest. Rute lain ikut didaftar karena bisa lebih dulu cocok untuk alamat yang sama.
         // Halaman yang hanya sebagian jadi (PPR) ikut disebut di sana, padahal sisanya bergantung pada peminta.
         let utuh = |v: &Value| v["dataRoute"].is_string() && v["renderingMode"] != "PARTIALLY_STATIC" && v["experimentalPPR"] != true;
-        let isr: Vec<&str> = [&bawaan["routes"], &bawaan["dynamicRoutes"]].iter().flat_map(|v| v.as_object().into_iter().flatten()).filter(|(_, v)| utuh(v)).map(|(k, _)| k.as_str()).collect();
+        // Alamat yang tidak ikut dibuat saat build (dynamicParams = false) masih bisa jatuh ke rewrites.fallback, lengkap dengan kuerinya.
+        let jatuh = rute["rewrites"]["fallback"].as_array().is_some_and(|f| !f.is_empty());
+        let isr: Vec<&str> = [&bawaan["routes"], &bawaan["dynamicRoutes"]].iter().flat_map(|v| v.as_object().into_iter().flatten()).filter(|(_, v)| utuh(v) && !(jatuh && v["fallback"] == false)).map(|(k, _)| k.as_str()).collect();
         let lain = [&rute["staticRoutes"], &rute["dynamicRoutes"]];
         let lain = lain.iter().flat_map(|v| v.as_array().into_iter().flatten()).filter_map(|v| v["page"].as_str()).filter(|p| !isr.contains(p));
         let halaman = if konfig["i18n"].is_null() { isr.iter().map(|p| (*p, true)).chain(lain.map(|p| (p, false))).filter_map(|(p, i)| Rute::baca(&format!("{basis}{p}"), i)).collect() } else { vec![] };
@@ -249,11 +259,16 @@ impl Atur {
             gambar_format: daftar(&konfig["images"]["formats"]), foto,
             i18n: !konfig["i18n"].is_null(),
             syarat, pakai_host,
+            berujung_miring: konfig["trailingSlash"] == true,
             tajuk, penengah, rute: rute_berkas, halaman, alih, akar, dist, nama_dist,
         })
     }
     /// Halaman yang pasti ISR, jadi isinya sama untuk semua orang.
-    pub fn isr(&self, jalur: &str) -> bool { rute::isr(&self.halaman, jalur).is_some() && !self.alih.iter().any(|p| p.kena(jalur)) }
+    pub fn isr(&self, jalur: &str, host: &str) -> bool {
+        let host = host.split(':').next().unwrap_or("");
+        (jalur == "/" || jalur.ends_with('/') == self.berujung_miring) && rute::isr(&self.halaman, jalur).is_some()
+            && !self.alih.iter().any(|(p, h)| p.kena(jalur) && p.ujung(jalur) && h.as_ref().is_none_or(|h| h.eq_ignore_ascii_case(host)))
+    }
     pub fn lewat_penengah(&self, jalur: &str) -> bool { self.penengah.iter().any(|p| p.kena(jalur)) }
     /// Aturan `headers()` di next.config bisa menambah tajuk di jalur ini, jadi berkasnya jangan dilayani langsung.
     pub fn ada_tajuk(&self, jalur: &str) -> bool { self.tajuk.iter().any(|p| p.kena(jalur)) }
@@ -287,5 +302,9 @@ mod uji {
         let p = Pola::baca("/Masuk");
         assert!(p.kena("/masuk/") && p.kena("/masuk") && !p.kena("/masuk/lagi/") && !p.kena("/"));
         assert!(Pola::baca("/blog/:slug").kena("/blog/a/") && !Pola::baca("/blog/:slug").kena("/berita/a/"));
+        for (pola, ya, bukan) in [("/:slug.html", "/Lama.HTML", "/a/b/"), ("/(.*)/amp", "/a/b/amp/", "/a/b/"), ("/:a(\\d+)-x/", "/12-x", "/12-y")] { let p = Pola::baca(pola); assert!(p.ujung(ya) && !p.ujung(bukan) && p.kena(bukan), "{pola}"); }
+        // yang bentuknya tidak sederhana dianggap cocok dengan apa saja
+        for pola in ["/:path*", "/:a{-:b}?", "/(a|b[0-9])", "/:a\\.html", "/tetap"] { assert!(Pola::baca(pola).ujung("/a/b/"), "{pola}"); }
+        assert!(Pola::baca("/:slug.html").ujung("/a%2Ehtml"));
     }
 }

@@ -62,7 +62,7 @@ fn teks_json(b: &[u8], h: &mut Vec<u8>) -> Option<usize> {
     }
 }
 
-/// Jumlah sidik semua larik, objek, dan baris teks mentah di RSC, tanpa rujukan antarbaris.
+/// Jumlah sidik semua elemen dan baris teks mentah di RSC, tanpa rujukan antarbaris.
 fn baris(b: &[u8]) -> u64 {
     let (mut n, mut p) = (0u64, 0);
     while let Some(i) = memchr(b':', &b[p..]).map(|i| p + i + 1) {
@@ -74,10 +74,11 @@ fn baris(b: &[u8]) -> u64 {
     }
     n
 }
-/// Isi satu larik atau objek dihitung berurutan, supaya nilai yang tertukar ketahuan. Antarlarik cukup dijumlahkan, karena React
-/// kadang menulis sebuah elemen langsung di tempatnya dan kadang di baris tersendiri.
+/// Isi larik dan objek dihitung berurutan dan ikut induknya, supaya nilai atau data yang tertukar ketahuan. Elemen (`["$",...`) cukup dijumlahkan,
+/// karena React kadang menulisnya langsung di tempatnya dan kadang di baris tersendiri. Urutannya sudah terlihat di HTML.
 fn satu_baris(b: &[u8]) -> u64 {
-    let (mut n, mut i, mut rujukan, mut lapis) = (0u64, 0, 0, vec![FNV]);
+    let (mut n, mut i, mut rujukan, mut lapis) = (0u64, 0, 0, vec![(FNV, false)]);
+    let campur = |x: &mut u64, y: u64| *x = (*x ^ y).wrapping_mul(0x9e37_79b9_7f4a_7c15).rotate_left(29);
     while let Some(c) = b.get(i) {
         let awal = i;
         let sampai = |f: fn(&u8) -> bool| b[awal..].iter().position(|c| !f(c)).map_or(b.len(), |k| awal + k);
@@ -89,17 +90,23 @@ fn satu_baris(b: &[u8]) -> u64 {
             }
             b'-' | b'0'..=b'9' => sampai(|c| matches!(c, b'0'..=b'9' | b'+' | b'-' | b'.' | b'E' | b'e')),
             b'a'..=b'z' => sampai(u8::is_ascii_lowercase),
-            b'[' | b'{' => { lapis.push(FNV); i += 1; continue; }
-            b']' | b'}' if lapis.len() > 1 => { n = n.wrapping_add(lapis.pop().unwrap_or(0)); i += 1; continue; }
+            b'[' | b'{' => { lapis.push((FNV, b[i + 1..].starts_with(b"\"$\","))); i += 1; continue; }
+            b']' | b'}' if lapis.len() > 1 => {
+                let (x, elemen) = lapis.pop().unwrap_or_default();
+                // yang hanya berisi elemen atau rujukan tidak dihitung, karena bentuk itu bergantung pada urutan datangnya data
+                if elemen { n = n.wrapping_add(x); } else if x != FNV && let Some((y, _)) = lapis.last_mut() { campur(y, x); }
+                i += 1;
+                continue;
+            }
             _ => { i += 1; continue; }
         };
         // "$..." menunjuk baris lain, kecuali teks berawalan $ ("$$"), tanggal ("$D"), dan bilangan besar ("$n")
         if *c == b'"' && b.get(awal + 1) == Some(&b'$') && !matches!(b.get(awal + 2), Some(b'$' | b'D' | b'n')) { rujukan = i; continue; }
         // halaman dinamis: kunci React acak per permintaan (21 huruf + v atau m), selalu tepat sesudah nama komponennya
         if rujukan > 0 && awal == rujukan + 1 && acak(&b[awal..i]) { continue; }
-        if let Some(x) = lapis.last_mut() { *x = (*x ^ fnv(&b[awal..i])).wrapping_mul(0x9e37_79b9_7f4a_7c15).rotate_left(29); }
+        if let Some((x, _)) = lapis.last_mut() { campur(x, fnv(&b[awal..i])); }
     }
-    lapis.iter().filter(|x| **x != FNV).fold(n, |n, x| n.wrapping_add(*x))
+    lapis.iter().filter(|x| x.0 != FNV).fold(n, |n, x| n.wrapping_add(x.0))
 }
 fn acak(t: &[u8]) -> bool { t.len() == 24 && matches!(t[22], b'v' | b'm') && t[1..22].iter().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_')) }
 fn teks_mentah(b: &[u8], i: usize) -> Option<(usize, usize)> {
@@ -130,6 +137,9 @@ mod uji {
         let suara = |a: u32, b: u32| s(&format!("1:[\"$\",\"$L2\",null,{{\"data\":[{{\"nama\":\"Andi\",\"suara\":{a}}},{{\"nama\":\"Budi\",\"suara\":{b}}}]}}]"));
         assert_ne!(suara(120, 95), suara(95, 120), "nilai yang tertukar");
         assert_ne!(s("1:[3,1,2]"), s("1:[1,2,3]"), "urutan di dalam larik");
+        let tim = |a: &str, b: &str| s(&format!("1:[\"$\",\"$L2\",null,{{\"baris\":[{{\"tim\":\"{a}\"}},{{\"tim\":\"{b}\"}}]}}]"));
+        assert_ne!(tim("Lampung", "Metro"), tim("Metro", "Lampung"), "urutan objek yang baru digambar di browser");
+        assert_eq!(s("1:[\"$\",\"b\",null,{\"children\":[[\"$\",\"i\",\"1\",{}],[\"$\",\"i\",\"2\",{}]]}]"), s("1:[\"$\",\"b\",null,{\"children\":\"$L4\"}]\n4:[\"$L5\",[\"$\",\"i\",\"2\",{}]]\n5:[\"$\",\"i\",\"1\",{}]\n"), "deretan elemen di tempatnya atau di baris sendiri");
         assert_eq!(s("1:[\"$\",\"b\",null,{\"children\":[\"$\",\"i\",null,{\"id\":7}]}]"), s("1:[\"$\",\"b\",null,{\"children\":\"$L4\"}]\n4:[\"$\",\"i\",null,{\"id\":7}]\n"), "elemen di tempatnya atau di baris sendiri");
         for rusak in ["1:]", "1:}}[", "1", "1:T", "1:Tzz,a", "1:Tff,a", "1:\"a", "1:\"\\", "1:\"$", ":", "1:-", "1:Tffffffffffffffff,a"] { s(rusak); }
     }

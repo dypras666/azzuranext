@@ -267,11 +267,12 @@ impl Simpanan {
         self.rapikan();
         isi
     }
-    pub fn hapus(&self, s: u128) {
+    pub fn hapus(self: &Rc<Self>, s: u128) {
         self.lupakan(nomor(s));
         self.keluar_panas(nomor(s));
-        let p = letak(&self.dir, s);
-        spawn_blocking(move || { let _ = fs::remove_file(p); });
+        let (t, p) = (self.clone(), letak(&self.dir, s));
+        // ikut antrean penulis, supaya tulisan yang sudah antre tidak menghidupkannya lagi
+        spawn_local(async move { let _satu = t.penulis.acquire().await; let _ = spawn_blocking(move || fs::remove_file(p)).await; });
     }
     fn keluar_panas(&self, n: u64) { if let Some((_, i)) = self.panas.borrow_mut().remove(&n) { self.besar_panas.set(self.besar_panas.get().saturating_sub(i.badan.len())); } }
 

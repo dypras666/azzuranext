@@ -1,7 +1,7 @@
 // Meniru bagian next/dist/server/lib/start-server yang dipakai azzuranext, dengan halaman yang perilakunya bisa ditebak.
 const http = require('node:http');
 const hitung = {}, terakhir = {};
-let tumpang;
+let tumpang, jalan = 0, puncak = 0;
 const VARY = 'rsc, next-router-state-tree, next-router-prefetch, next-router-segment-prefetch';
 const isr = (d = 1) => ({ 'x-nextjs-cache': 'MISS', 'x-nextjs-prerender': '1', 'x-nextjs-stale-time': '300', 'Cache-Control': `s-maxage=${d}, stale-while-revalidate=100000`, Vary: VARY, 'Content-Type': 'text/html; charset=utf-8', 'X-Powered-By': 'Next.js' });
 const dinamis = { 'Cache-Control': 'private, no-cache, no-store, max-age=0, must-revalidate', Vary: VARY, 'Content-Type': 'text/html; charset=utf-8' };
@@ -11,12 +11,14 @@ const tunggu = (ms) => new Promise((r) => setTimeout(r, ms));
 setInterval(() => { try { process.kill(process.ppid, 0); } catch { process.exit(0); } }, 300).unref();
 exports.startServer = async ({ port, hostname, config }) => {
   if (process.env.GAGAL_NYALA) process.exit(3);
+  if (process.env.PAMIT) process.on('SIGTERM', () => setTimeout(() => { require('node:fs').writeFileSync('pamit', ''); process.exit(143); }, 400));
   await tunggu(+process.env.LAMA_NYALA || 0);
   http.createServer(async (q, r) => {
     const j = q.url.split('?')[0], n = hitung[j] = (hitung[j] || 0) + 1;
     terakhir[j] = { tajuk: q.headers, url: q.url, cara: q.method };
+    if (/^\/(data-lambat|siaran|macet)/.test(j)) { puncak = Math.max(puncak, ++jalan); r.once('close', () => jalan--); }
     const jawab = (status, t, b) => { r.writeHead(status, t); r.end(b); };
-    if (j === '/__hitung/') return jawab(200, { ...dinamis, 'Content-Type': 'application/json' }, JSON.stringify({ hitung, terakhir, pantauan: process.env.PANTAUAN, pid: process.pid, compress: config.compress, flush: config.experimental.isrFlushToDisk, sebelum: globalThis.sebelumJalan, dariAtur: process.env.DARI_ATUR }));
+    if (j === '/__hitung/') return jawab(200, { ...dinamis, 'Content-Type': 'application/json' }, JSON.stringify({ hitung, terakhir, jalan, puncak, ragu: globalThis.__aznJalan?.ragu(), pantauan: process.env.PANTAUAN, pid: process.pid, compress: config.compress, flush: config.experimental.isrFlushToDisk, sebelum: globalThis.sebelumJalan, dariAtur: process.env.DARI_ATUR }));
     if (j === '/' || j.startsWith('/isr')) return jawab(200, isr(), isi(`isr ${n}`));
     // data yang sama datang dengan urutan lain: nomor dan urutan baris RSC bergeser, isinya tidak
     if (j.includes('/urut/')) { const b = n % 2 ? '1:["$","p",null,{"children":"$L2"}]\n2:"isi"\n' : '1:"isi"\n2:["$","p",null,{"children":"$L1"}]\n'; return jawab(200, isr(), isi(n < 4 ? 'tetap' : 'berubah') + `<script>self.__next_f.push(${JSON.stringify([1, b])})</script>`); }
@@ -33,6 +35,10 @@ exports.startServer = async ({ port, hostname, config }) => {
     if (j === '/tetap/') return jawab(200, isr(), isi('selalu sama'));
     if (j.startsWith('/lama')) return jawab(200, isr(1000), isi(`lama ${n}`));
     if (j === '/macet/') return tunggu(1e6);
+    // kerangkanya langsung keluar, datanya menyusul
+    if (j.startsWith('/data-lambat/')) { r.writeHead(200, dinamis); r.write(isi('kerangka')); await tunggu(+j.split('/')[2] || 1000); return r.end(isi('data')); }
+    if (j === '/siaran/') { r.writeHead(200, { ...dinamis, 'Content-Type': 'text/event-stream' }); return r.write('data: 1\n\n'); }
+    if (j === '/gagal-ambil/') { await fetch('http://127.0.0.1:1/').catch(() => {}); return jawab(200, dinamis, isi('gagal')); }
     if (j === '/dinamis/' || j.startsWith('/paksa/')) return jawab(200, dinamis, isi(`dinamis ${n} ${q.headers.cookie || 'tanpa cookie'}`));
     if (j === '/cookie/') return jawab(200, { ...isr(100), 'Set-Cookie': 'a=1' }, isi(`cookie ${n}`));
     if (j === '/vary/') return jawab(200, { ...isr(100), Vary: 'Cookie' }, isi(`vary ${n}`));

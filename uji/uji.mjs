@@ -27,7 +27,7 @@ const ukuranWebp = (b) => { assert.equal(b.toString('latin1', 0, 4) + b.toString
 let port = +process.env.PORT_UJI || 20000 + (process.pid % 2000) * 10, lulus = 0, gagal = 0;
 // Port milik program lain di komputer ini dilewati. Dicoba di dua alamat, karena Windows mengizinkan keduanya dipakai bersamaan.
 const bebas = async (p) => { for (const host of ['127.0.0.1', '0.0.0.0']) if (!(await new Promise((r) => { const s = net.createServer().on('error', () => r(false)).listen(p, host, () => s.close(() => r(true))); }))) return false; return true; };
-for (let i = 0; i < 10; i++) if (!(await bebas(port + i)) || !(await bebas(port + i + 500))) { port += 10; i = -1; }
+for (let i = 0; i < 20; i++) if (!(await bebas(port + i)) || !(await bebas(port + i + 500))) { port += 20; i = -1; }
 
 function arena(setelan = {}) {
   const PORT = port++, dir = mkdtempSync(join(process.env.FOLDER_UJI || tmpdir(), 'azn-'));
@@ -42,8 +42,8 @@ function arena(setelan = {}) {
   tulis('.next/static/chunks/app/[slug]/a.js', JS); tulis('.next/rahasia.txt', 'rahasia'); tulis('public/logo.png', GAMBAR); tulis('public/bertajuk/x.txt', 'x'); tulis('public/kosong.txt', '');
   tulis('sebelum.mjs', 'globalThis.sebelumJalan = true;'); tulis('server.js', ''); tulis('node_modules/next/package.json', { name: 'next', main: 'index.js' }); tulis('node_modules/next/index.js', '');
   mkdirSync(join(dir, 'node_modules/next/dist/server/lib'), { recursive: true }); copyFileSync(new URL('./next-palsu.cjs', import.meta.url), join(dir, 'node_modules/next/dist/server/lib/start-server.js'));
-  a.minta = (path, { cara = 'GET', tajuk = {}, badan, putus, awal } = {}) => new Promise((ya, tidak) => {
-    const q = http.request({ host: '127.0.0.1', port: PORT, path, method: cara, headers: { 'accept-encoding': 'gzip', 'user-agent': 'Mozilla/5.0 Chrome/140', ...tajuk }, agent: false, timeout: 15000 }, (r) => {
+  a.minta = (path, { cara = 'GET', tajuk = {}, badan, putus, awal, batas = 15000 } = {}) => new Promise((ya, tidak) => {
+    const q = http.request({ host: '127.0.0.1', port: PORT, path, method: cara, headers: { 'accept-encoding': 'gzip', 'user-agent': 'Mozilla/5.0 Chrome/140', ...tajuk }, agent: false, timeout: batas }, (r) => {
       const b = []; r.on('data', (d) => { b.push(d); if (awal && b.length === 1) awal(d); });
       r.on('end', () => { const m = Buffer.concat(b); ya({ status: r.statusCode, t: r.headers, mentah: m, teks: (r.headers['content-encoding'] === 'gzip' && m.length ? gunzipSync(m) : m).toString() }); }); r.on('error', tidak);
     });
@@ -122,9 +122,11 @@ const semua = [
         await tunggu(400); const d = await minta('/isr/'); assert.equal(nomor(d), 2, 'sudah segar'); assert.notEqual(d.t.etag, b.t.etag);
       }),
       uji('kueri iklan tidak menyusun ulang halaman ISR, kueri bersyarat hanya di jalurnya', async () => {
-        const r = [await minta('/lama1/?utm_source=a'), await minta('/lama1/?fbclid=b'), await minta('/lama1/'), await minta('/lama1/?page=2')]; assert.deepEqual(r.map(nomor), [1, 1, 1, 1]);
+        for (const [j, n] of [['/2020/01/02/iklan/', [1, 1, 1, 1]], ['/lama1/', [1, 2, 2, 2]]]) { const r = []; for (const q of ['?utm_source=a', '', '?fbclid=b', '?page=2']) r.push(nomor(await minta(j + q))); assert.deepEqual(r, n, j); }
         await minta('/'); assert.equal((await minta('/?page=2')).t['x-dari'], 'node');
       }),
+      uji('kueri pengunjung tidak menjadi salinan bersama, juga kalau rutenya tidak dikenali sebagai ISR', async () => { await minta('/lama9/?nama=rahasia'); const r = await minta('/lama9/'); assert.deepEqual([nomor(r), (await a.hitung()).terakhir['/lama9/'].url], [2, '/lama9/']); }),
+      uji('redirect garis miring oleh Node tetap membawa kuerinya', async () => { const j = '/2020/01/02/tanpa-garis'; await minta(j + '?a=hari%20ini'); assert.equal((await a.hitung()).terakhir[j].url, j + '?a=hari%20ini'); }),
       uji('halaman yang dialihkan next.config atau hanya sebagian jadi tidak diperlakukan sebagai ISR', async () => { for (const j of ['/2021/01/02/a/', '/lama8/a/']) { await minta(j + '?q=1'); assert.equal((await a.hitung()).terakhir[j].url, j + '?q=1'); } }),
       uji('halaman ISR yang sama dengan kueri berbeda hanya sekali disusun', async () => { const j = '/2020/01/02/lambat/', r = await Promise.all(['', '?utm_source=a', '?fbclid=b'].map((q) => minta(j + q))); assert.deepEqual(r.map(nomor), [1, 1, 1]); assert.equal(await kali(j), 1); }),
       uji('tujuan redirect yang berubah ikut diperbarui', async () => { assert.equal((await minta('/pindah/')).t.location, '/a/'); await tunggu(2100); await minta('/pindah/'); await tunggu(400); assert.equal((await minta('/pindah/')).t.location, '/b/'); }),
@@ -292,6 +294,7 @@ const semua = [
       uji('halaman yang disusun saat server data gagal tidak menggantikan yang bagus', async () => {
         const r = await minta('/ragu/'); assert.match(r.teks, /bagus/); await tunggu(2100); await minta('/ragu/'); await tunggu(500); assert.equal(await kali('/ragu/'), 2);
         const b = await minta('/ragu/'); assert.match(b.teks, /bagus/); await tunggu(300); assert.equal(await kali('/ragu/'), 2, 'tidak langsung dicoba lagi');
+        const alir = minta('/data-lambat/9000/x/').catch(() => {}); await tunggu(200); assert.equal((await minta('/gagal-ambil/')).status, 200); assert.equal((await a.hitung()).ragu, true); await a.sampai(async () => !(await a.hitung()).ragu, 7000); await alir;
         const s = await minta('/ragu-selalu/'), t = await minta('/ragu-selalu/'); assert.deepEqual([nomor(s), nomor(t), t.t['x-dari'], t.t['x-azn-ragu']], [1, 1, 'simpanan', undefined], 'yang selalu begitu tetap disimpan sebentar');
         await tunggu(2100); assert.equal(nomor(await minta('/ragu-selalu/', { tajuk: { 'user-agent': 'Googlebot/2.1' } })), 2, 'tidak disajikan basi');
       }),
@@ -335,6 +338,7 @@ const semua = [
       assert.equal((await minta('/lama/')).t['x-dari'], 'simpanan'); assert.equal(a.nyalaan(), 0, 'Node tidak perlu bangun');
       assert.equal(readdirSync(join(a.dir, '.next/cache/azzuranext')).filter((x) => x.length === 12).length, 1);
     });
+    if (LINUX) await uji('Node sempat menutup diri sebelum pelayan keluar', async () => { await a.padam(); await a.nyala({ PAMIT: '1' }); await minta('/dinamis/'); await a.padam(); assert.ok(readdirSync(a.dir).includes('pamit')); assert.doesNotMatch(a.log, /berhenti sendiri/); });
     await uji('build baru tidak memakai simpanan build lama', async () => { await a.padam(); a.tulis('.next/BUILD_ID', 'uji2'); await a.nyala(); assert.equal((await minta('/lama/')).t['x-dari'], 'node'); assert.equal(readdirSync(join(a.dir, '.next/cache/azzuranext')).filter((x) => x.length === 12).length, 1); });
   }),
   kelompok('tidur', { tidur: 1, tunda: 2 }, async (a, uji) => {
@@ -344,11 +348,18 @@ const semua = [
       const m = Date.now(), r = await Promise.all(['/isr1/', '/isr2/', '/isr3/'].map((j) => minta(j))); assert.ok(r.every((x) => x.t['x-dari'] === 'simpanan-basi')); assert.ok(Date.now() - m < 300, 'tidak menunggu Node'); assert.equal(a.nyalaan(), 1, 'ditunda dulu');
       await a.sampai(() => a.nyalaan() === 2); await tunggu(600); assert.ok((await Promise.all(['/isr1/', '/isr2/', '/isr3/'].map((j) => minta(j)))).every((x) => nomor(x) === 1 && x.t['x-dari'].startsWith('simpanan'))); assert.equal(a.nyalaan(), 2);
     });
+    await uji('pengunjung yang pergi sebelum dijawab tidak membuat Node terjaga terus', async () => { const n = () => (a.log.match(/ditidurkan/g) || []).length, awal = n(); await minta('/dalam/x/'); for (const j of ['/macet/', '/dalam/lambat/']) await minta(j, { putus: 200, tajuk: { authorization: 'x' } }); await a.sampai(() => n() > awal); });
   }),
   kelompok('pelan', { serentak: 2 }, async (a, uji) => {
     const { minta } = a; await a.nyala(); await a.hitung();
     const cepat = async (batas) => { const m = Date.now(); assert.equal((await minta('/dinamis/')).status, 200); assert.ok(Date.now() - m < batas, `${Date.now() - m} ms`); };
     await uji('pengirim formulir yang lambat tidak menahan yang lain', async () => { const s = await Promise.all([1, 2, 3, 4].map(() => a.diam('POST /kirim/ HTTP/1.1\r\nHost: a\r\nContent-Length: 100\r\n\r\nseparuh'))); await tunggu(300); await cepat(1500); s.forEach((x) => x.destroy()); await tunggu(200); assert.match((await minta('/kirim/', { cara: 'POST', badan: 'abc' })).teks, /terima 3 abc/); });
+    await uji('formulir kecil tidak antre di belakang unggahan yang lambat atau bot', async () => {
+      const s = await Promise.all([1, 2].map(() => a.diam('POST /kirim/ HTTP/1.1\r\nHost: a\r\nUser-Agent: python-requests/2\r\nContent-Length: 1000000\r\n\r\nseparuh'))); await tunggu(300); const m = Date.now();
+      assert.match((await minta('/kirim/', { cara: 'POST', badan: 'nama=budi' })).teks, /terima 9 nama/); assert.ok(Date.now() - m < 1500, `${Date.now() - m} ms`); s.forEach((x) => x.destroy());
+    });
+    await uji('siaran langsung tidak menahan izin', async () => { const s = await Promise.all([1, 2, 3].map(() => a.diam('GET /siaran/ HTTP/1.1\r\nHost: a\r\n\r\n'))); await tunggu(300); await cepat(1500); s.forEach((x) => x.destroy()); });
+    await uji('halaman yang datanya masih disusun Node tetap memakai izinnya', async () => { await a.sampai(async () => (await a.hitung()).jalan === 0); const r = await Promise.all([1, 2, 3, 4].map((i) => minta(`/data-lambat/11000/${i}/`, { batas: 30000 }))); assert.ok(r.every((x) => /kerangka.*data/s.test(x.teks))); assert.equal((await a.hitung()).puncak, 3, 'tiga siaran tadi, sesudahnya tidak pernah lebih dari dua'); });
     await uji('pembaca jawaban besar yang berhenti membaca tidak menahan yang lain', async () => { const s = await Promise.all([1, 2].map(() => a.diam('GET /besar/ HTTP/1.1\r\nHost: a\r\n\r\n'))); await tunggu(300); await cepat(11500); await cepat(1000); s.forEach((x) => x.destroy()); assert.equal(a.nyalaan(), 1); });
   }),
   kelompok('menyala', {}, async (a, uji) => {

@@ -1,8 +1,8 @@
 //! Pelayan utama: memutuskan dari mana setiap permintaan dijawab.
 //! Urutannya: server lain, berkas statis, redirect garis miring, simpanan, baru Node.
-use crate::{angka::{Angka, tambah}, atur::{Asal, Atur, Kunci as Syarat, Terusan}, badan::{Badan, kumpul, kumpul_semua}, berkas::{self, Berkas}, foto, gambar, jalur, kunci::{self, Kunci, Peminta, Ragam}, mesin::Mesin, padat, pantau::Pantau, sidik, simpan::{Isi, Simpanan, Temu, kini}, tajuk::{self, RAGU, SETAHUN}, terus::Terus};
+use crate::{angka::{Angka, tambah}, atur::{Asal, Atur, Kunci as Syarat, Terusan}, badan::{Badan, kumpul, kumpul_semua}, berkas::{self, Berkas}, foto, gambar, jalur, kunci::{self, Kunci, Peminta, Ragam}, mesin::{Jaga, Mesin}, padat, pantau::Pantau, sidik, simpan::{Isi, Simpanan, Temu, kini}, tajuk::{self, RAGU, SETAHUN}, terus::Terus};
 use bytes::Bytes;
-use hyper::{HeaderMap, Method, Request, Response, StatusCode, Uri, Version, body::{Body, Incoming}, header::{self, HeaderName, HeaderValue}, http::response::Parts};
+use hyper::{HeaderMap, Method, Request, Response, StatusCode, Uri, Version, body::Incoming, header::{self, HeaderName, HeaderValue}, http::response::Parts};
 use std::{cell::{Cell, RefCell}, collections::{HashMap, HashSet, VecDeque}, convert::Infallible, rc::Rc, time::{Duration, Instant, UNIX_EPOCH}};
 use tokio::{sync::{Notify, Semaphore, oneshot}, task::{spawn_blocking, spawn_local}, time::{sleep_until, timeout}};
 
@@ -95,6 +95,8 @@ fn nanti() -> Response<Badan> {
 fn khusus_bot(mut j: Response<Badan>) -> Response<Badan> { j.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("private, no-store")); j }
 /// Kalimatnya sama dengan jawaban Next untuk foto yang tidak ada di server asalnya.
 fn foto_salah(s: StatusCode) -> Response<Badan> { polos(s, "text/plain; charset=utf-8", "\"url\" parameter is valid but upstream response is invalid") }
+/// Isi dari Node yang diteruskan langsung ke peminta.
+fn dijaga(awal: Option<Bytes>, sisa: Incoming, jaga: Jaga) -> Badan { Badan::Alir { awal, sisa, arus: Some(jaga.arus.clone()), jaga: Some(Box::new(jaga)) } }
 fn teks<'a>(t: &'a HeaderMap, n: impl header::AsHeaderName) -> &'a str { t.get(n).and_then(|v| v.to_str().ok()).unwrap_or("") }
 fn nilai(s: &str) -> HeaderValue { HeaderValue::from_str(s).unwrap_or(HeaderValue::from_static("")) }
 
@@ -182,7 +184,7 @@ impl Pelayan {
             a.umur_paksa(&j).filter(|_| k.as_deref().is_none_or(|k| k.strip_prefix("page=").is_some_and(|n| !n.is_empty() && n.len() < 6 && n.bytes().all(|c| c.is_ascii_digit()))))
                 .map(|d| Umur { segar: d, basi: (d * 10).max(600), tanpa_kueri: false })
         };
-        let isr = a.isr(&j);
+        let isr = !gambar && a.isr(&j, teks(t, header::HOST));
         if isr { ragam = ragam.seragam(); }
         let tugas = Tugas { isr, utama: Kunci::baru(&j, None, &ragam, if a.pakai_host { &host } else { "" }), penuh: Kunci::baru(&j, Some(k.as_deref().unwrap_or("")), &ragam, &host), jalur: j, kueri: k, ragam, asal, paksa };
         let temu = self.cari(&tugas).await;
@@ -398,11 +400,11 @@ impl Pelayan {
         }
         let umur = self.umur(&k, t).map(|u| if ragu { Umur { segar: u.segar.min(COBA_LAGI), basi: 0, ..u } } else { u });
         tajuk::buang_hop(&mut k.headers);
-        let Some(u) = umur else { return Hasil::Lewat(Box::new(Response::from_parts(k, Badan::Alir { awal: None, sisa, jaga: Some(Box::new(jaga)) }))) };
+        let Some(u) = umur else { return Hasil::Lewat(Box::new(Response::from_parts(k, dijaga(None, sisa, jaga)))) };
         let isi = match timeout(Duration::from_secs(60), kumpul(sisa, BATAS_ISI)).await {
             Err(_) => return Hasil::Gagal("isi halaman terputus".into()),
             Ok(Err(e)) => return Hasil::Gagal(e.to_string()),
-            Ok(Ok(Err((awal, sisa)))) => return Hasil::Lewat(Box::new(Response::from_parts(k, Badan::Alir { awal: Some(awal), sisa, jaga: Some(Box::new(jaga)) }))),
+            Ok(Ok(Err((awal, sisa)))) => return Hasil::Lewat(Box::new(Response::from_parts(k, dijaga(Some(awal), sisa, jaga)))),
             Ok(Ok(Ok(b))) => b,
         };
         drop(jaga);
@@ -414,7 +416,9 @@ impl Pelayan {
         if padatkan || sudah { tajuk::tambah_vary(&mut k.headers); }
         let mut tajuk: Vec<_> = k.headers.iter().filter(|(n, _)| **n != header::DATE && **n != header::CONTENT_LENGTH).map(|(n, v)| (n.clone(), v.clone())).collect();
         if ragu { tajuk.push((RAGU, HeaderValue::from_static("1"))); }
-        let kunci = if u.tanpa_kueri { &t.utama } else { &t.penuh };
+        // Next menulis kueri di data halamannya. Selama rutenya belum pasti ISR, yang berkueri tidak boleh menjadi salinan bersama.
+        let bersama = u.tanpa_kueri && (t.isr || t.kueri.is_none() || t.paksa.is_some_and(|p| p.tanpa_kueri));
+        let kunci = if bersama { &t.utama } else { &t.penuh };
         let mut baru = Isi { status: k.status.as_u16(), tajuk, badan: isi, gzip: padatkan || sudah, tanpa_kueri: u.tanpa_kueri, waktu: kini(), segar: u.segar, basi: u.basi, etag };
         if let Some(lama) = self.simpanan.ambil(kunci).await && lama.isi.etag == etag && lama.isi.status == baru.status && lama.isi.segar == baru.segar && tajuk::sama(&lama.isi.tajuk, &baru.tajuk) {
             tambah(&self.angka.tetap, 1);
@@ -502,13 +506,12 @@ impl Pelayan {
         k.headers.remove(header::ACCEPT_ENCODING);
         k.version = Version::HTTP_11;
         if let Some(x) = k.uri.path_and_query().cloned() { k.uri = Uri::from(x); }
-        let isi = if sisa.is_end_stream() { Badan::kosong() } else { Badan::Alir { awal: None, sisa, jaga: None } };
-        match self.mesin.minta(Request::from_parts(k, isi), siapa != Peminta::Orang).await {
+        match self.mesin.minta(Request::from_parts(k, Badan::kiriman(sisa)), siapa != Peminta::Orang).await {
             Ok((j, jaga)) => {
                 let (mut k, sisa) = j.into_parts();
                 k.headers.remove(RAGU);
                 tajuk::buang_hop(&mut k.headers);
-                self.alirkan(Response::from_parts(k, Badan::Alir { awal: None, sisa, jaga: Some(Box::new(jaga)) }), &asli, &cara)
+                self.alirkan(Response::from_parts(k, dijaga(None, sisa, jaga)), &asli, &cara)
             }
             Err(e) => { tambah(&self.angka.gagal, 1); eprintln!("{jalur}: {e}"); repot() }
         }
@@ -526,7 +529,7 @@ impl Pelayan {
         k.version = Version::HTTP_11;
         if let Some(x) = k.uri.path_and_query().cloned() { k.uri = Uri::from(x); }
         let jalur = k.uri.path().to_owned();
-        match self.terus.minta(asal, Request::from_parts(k, Badan::Alir { awal: None, sisa, jaga: None })).await {
+        match self.terus.minta(asal, Request::from_parts(k, Badan::kiriman(sisa))).await {
             Ok(j) => {
                 let (mut k, b) = j.into_parts();
                 tajuk::buang_hop(&mut k.headers);

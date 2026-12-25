@@ -20,10 +20,29 @@ mod terus;
 
 use hyper::{server::conn::http1, service::service_fn};
 use hyper_util::rt::{TokioIo, TokioTimer};
-use std::{cell::Cell, path::Path, pin::pin, process::ExitCode, rc::Rc, time::{Duration, Instant}};
-use tokio::{net::TcpListener, sync::Notify, task::{LocalSet, spawn_local}, time::sleep};
+use std::{cell::Cell, io, path::Path, pin::{Pin, pin}, process::ExitCode, rc::Rc, task::{Context, Poll}, time::{Duration, Instant}};
+use tokio::{io::{AsyncRead, AsyncWrite, ReadBuf}, net::{TcpListener, TcpStream}, sync::Notify, task::{LocalSet, spawn_local}, time::{Sleep, sleep}};
 
 const SAMBUNGAN_MAKS: usize = 512;
+/// Selama ini pembaca boleh berhenti mengambil jawabannya.
+const SABAR: Duration = Duration::from_secs(120);
+
+/// Sambungan yang diputus kalau pembacanya berhenti terlalu lama. Tanpa ini ia menahan RAM dan satu jatah sambungan selamanya.
+struct Sabar { s: TcpStream, batas: Option<Pin<Box<Sleep>>> }
+impl Sabar {
+    fn hitung<T>(&mut self, cx: &mut Context<'_>, p: Poll<io::Result<T>>) -> Poll<io::Result<T>> {
+        if p.is_ready() { self.batas = None; return p; }
+        if self.batas.get_or_insert_with(|| Box::pin(sleep(SABAR))).as_mut().poll(cx).is_ready() { Poll::Ready(Err(io::ErrorKind::TimedOut.into())) } else { p }
+    }
+}
+impl AsyncRead for Sabar { fn poll_read(mut self: Pin<&mut Self>, cx: &mut Context<'_>, b: &mut ReadBuf<'_>) -> Poll<io::Result<()>> { Pin::new(&mut self.s).poll_read(cx, b) } }
+impl AsyncWrite for Sabar {
+    fn poll_write(mut self: Pin<&mut Self>, cx: &mut Context<'_>, b: &[u8]) -> Poll<io::Result<usize>> { let p = Pin::new(&mut self.s).poll_write(cx, b); self.hitung(cx, p) }
+    fn poll_write_vectored(mut self: Pin<&mut Self>, cx: &mut Context<'_>, b: &[io::IoSlice<'_>]) -> Poll<io::Result<usize>> { let p = Pin::new(&mut self.s).poll_write_vectored(cx, b); self.hitung(cx, p) }
+    fn is_write_vectored(&self) -> bool { self.s.is_write_vectored() }
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> { Pin::new(&mut self.s).poll_flush(cx) }
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> { Pin::new(&mut self.s).poll_shutdown(cx) }
+}
 
 fn main() -> ExitCode {
     let folder = std::env::args().nth(1).unwrap_or(".".into());
@@ -68,7 +87,7 @@ async fn jalan(a: atur::Atur) -> Result<(), String> {
         spawn_local(async move {
             let layani = service_fn(move |r| p.clone().layani(r));
             // Batas waktu ini juga berlaku saat sambungan menganggur. Lebih lama dari proxy di depan (90 detik) supaya bukan kita yang menutup duluan.
-            let mut c = pin!(http1::Builder::new().timer(TokioTimer::new()).header_read_timeout(Duration::from_secs(120)).max_buf_size(65536).serve_connection(TokioIo::new(s), layani));
+            let mut c = pin!(http1::Builder::new().timer(TokioTimer::new()).header_read_timeout(Duration::from_secs(120)).max_buf_size(65536).serve_connection(TokioIo::new(Sabar { s, batas: None }), layani));
             let selesai = tokio::select! { _ = c.as_mut() => true, _ = tutup.notified() => false };
             if !selesai { c.as_mut().graceful_shutdown(); let _ = c.await; }
             jumlah.set(jumlah.get() - 1);

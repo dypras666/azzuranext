@@ -2,15 +2,40 @@
 use bytes::Bytes;
 use flate2::{Compression, write::GzEncoder};
 use hyper::body::{Body, Frame, Incoming, SizeHint};
-use std::{any::Any, io::Write, pin::Pin, task::{Context, Poll, ready}};
-use tokio::sync::mpsc;
+use std::{any::Any, cell::Cell, io::Write, pin::{Pin, pin}, rc::Rc, task::{Context, Poll, ready}, time::{Duration, Instant}};
+use tokio::{sync::mpsc, time::timeout};
 
 pub type Galat = Box<dyn std::error::Error + Send + Sync>;
+
+/// Keadaan isi yang sedang mengalir, untuk membedakan sumber yang lambat dari penerima yang lambat.
+pub struct Arus {
+    /// Saat potongan terakhir lewat.
+    gerak: Cell<Instant>,
+    /// Penerimanya siap, jadi yang sedang ditunggu adalah sumbernya.
+    pub menunggu: Cell<bool>,
+    habis: Cell<bool>,
+}
+impl Default for Arus { fn default() -> Arus { Arus { gerak: Cell::new(Instant::now()), menunggu: Cell::new(true), habis: Cell::new(false) } } }
+
+/// Kiriman yang selama ini tidak bergerak dianggap terputus.
+pub const DIAM: Duration = Duration::from_secs(30);
+/// Menunggu jawaban paling lama `batas`, dihitung sejak seluruh kiriman sampai. Selagi kirimannya masih mengalir, yang dibatasi hanya diamnya.
+/// Err(true): penjawabnya terlalu lama. Err(false): kirimannya berhenti di tengah jalan.
+pub async fn tunggu<T>(kiriman: Option<&Arus>, batas: Duration, f: impl Future<Output = T>) -> Result<T, bool> {
+    let (mut f, mulai) = (pin!(f), Instant::now());
+    if let Some(a) = kiriman { a.gerak.set(mulai); }
+    loop {
+        let (sejak, boleh, habis) = match kiriman { Some(a) if a.habis.get() => (a.gerak.get(), batas, true), Some(a) => (a.gerak.get(), DIAM, false), None => (mulai, batas, true) };
+        let Some(sisa) = boleh.checked_sub(sejak.elapsed()).filter(|s| !s.is_zero()) else { return Err(habis) };
+        // ditengok lagi paling lama setelah `batas`, karena kirimannya bisa habis sewaktu-waktu
+        if let Ok(x) = timeout(sisa.min(batas), &mut f).await { return Ok(x); }
+    }
+}
 
 pub enum Badan {
     Penuh(Option<Bytes>),
     /// `jaga` dilepas setelah isi habis atau peminta pergi: izin kembali, hitungan turun.
-    Alir { awal: Option<Bytes>, sisa: Incoming, #[allow(dead_code)] jaga: Option<Box<dyn Any>> },
+    Alir { awal: Option<Bytes>, sisa: Incoming, arus: Option<Rc<Arus>>, #[allow(dead_code)] jaga: Option<Box<dyn Any>> },
     Saluran { dari: mpsc::Receiver<Result<Bytes, std::io::Error>>, sisa: u64 },
     /// Isi yang dipadatkan sambil mengalir. `mesin` kosong berarti sudah selesai.
     Padat { dari: Box<Badan>, mesin: Option<Box<GzEncoder<Vec<u8>>>> },
@@ -20,6 +45,9 @@ impl Badan {
     pub fn padatkan(self) -> Badan { Badan::Padat { dari: Box::new(self), mesin: Some(Box::new(GzEncoder::new(Vec::with_capacity(16384), Compression::new(5)))) } }
     pub fn kosong() -> Badan { Badan::Penuh(None) }
     pub fn isi(b: impl Into<Bytes>) -> Badan { Badan::Penuh(Some(b.into())) }
+    /// Kiriman dari pengunjung.
+    pub fn kiriman(sisa: Incoming) -> Badan { if sisa.is_end_stream() { Badan::kosong() } else { Badan::Alir { awal: None, sisa, arus: Some(Default::default()), jaga: None } } }
+    pub fn arus(&self) -> Option<Rc<Arus>> { if let Badan::Alir { arus, .. } = self { arus.clone() } else { None } }
 }
 
 impl Body for Badan {
@@ -28,10 +56,15 @@ impl Body for Badan {
     fn poll_frame(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Result<Frame<Bytes>, Galat>>> {
         match self.get_mut() {
             Badan::Penuh(b) => Poll::Ready(b.take().filter(|b| !b.is_empty()).map(|b| Ok(Frame::data(b)))),
-            Badan::Alir { awal, sisa, .. } => match awal.take() {
-                Some(b) if !b.is_empty() => Poll::Ready(Some(Ok(Frame::data(b)))),
-                _ => Pin::new(sisa).poll_frame(cx).map_err(Into::into),
-            },
+            Badan::Alir { awal, sisa, arus, .. } => {
+                let p = match awal.take() { Some(b) if !b.is_empty() => Poll::Ready(Some(Ok(Frame::data(b)))), _ => Pin::new(&mut *sisa).poll_frame(cx).map_err(Into::into) };
+                if let Some(a) = arus {
+                    a.menunggu.set(p.is_pending());
+                    if p.is_ready() { a.gerak.set(Instant::now()); }
+                    a.habis.set(matches!(p, Poll::Ready(None)) || sisa.is_end_stream());
+                }
+                p
+            }
             Badan::Saluran { dari, sisa } => dari.poll_recv(cx).map(|x| x.map(|r| r.map(|b| { *sisa = sisa.saturating_sub(b.len() as u64); Frame::data(b) }).map_err(Into::into))),
             Badan::Padat { dari, mesin } => loop {
                 let Some(g) = mesin else { return Poll::Ready(None) };

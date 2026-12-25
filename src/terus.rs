@@ -1,6 +1,6 @@
 //! Penerusan ke server lain lewat HTTP atau HTTPS, supaya Node tidak perlu bangun hanya untuk menyampaikan pesan.
-use crate::{atur::Asal, badan::Badan};
-use hyper::{Request, Response, body::{Body, Incoming}, client::conn::http1::{self, SendRequest}};
+use crate::{atur::Asal, badan::{Badan, tunggu}};
+use hyper::{Request, Response, body::Incoming, client::conn::http1::{self, SendRequest}};
 use hyper_util::rt::TokioIo;
 use std::{cell::RefCell, collections::HashMap, net::{IpAddr, Ipv6Addr, SocketAddr, ToSocketAddrs}, rc::Rc, sync::Arc, time::{Duration, Instant}};
 use tokio::{io::{AsyncRead, AsyncWrite}, net::TcpStream, sync::Semaphore, task::{spawn_blocking, spawn_local}, time::timeout};
@@ -32,21 +32,21 @@ impl Drop for Kembali {
 impl Terus {
     pub async fn minta(&self, asal: &Asal, mut p: Request<Badan>) -> Result<Response<Badan>, String> {
         let nama = format!("{}{}{}", asal.host(), if asal.tls { "s" } else { "" }, if asal.umum { "u" } else { "" });
-        let jawab = |j: Response<Incoming>, kirim| { let jaga = Kembali { kirim: Some(kirim), nama: nama.clone(), kolam: self.kolam.clone() }; j.map(|sisa| Badan::Alir { awal: None, sisa, jaga: Some(Box::new(jaga)) }) };
-        // Jawabannya baru datang setelah seluruh kiriman sampai, jadi unggahan dari jaringan pelan diberi waktu lebih lama.
-        let batas = Duration::from_secs(if p.body().is_end_stream() { 20 } else { 600 });
+        let jawab = |j: Response<Incoming>, kirim| { let jaga = Kembali { kirim: Some(kirim), nama: nama.clone(), kolam: self.kolam.clone() }; j.map(|sisa| Badan::Alir { awal: None, sisa, arus: None, jaga: Some(Box::new(jaga)) }) };
+        let (batas, arus) = (Duration::from_secs(20), p.body().arus());
+        let lama = |asal| if asal { "server asal terlalu lama menjawab" } else { "kiriman pengunjung terputus" }.to_owned();
         loop {
             let ada = self.kolam.borrow_mut().get_mut(&nama).and_then(Vec::pop);
             let Some((mut k, sejak)) = ada else { break };
             if k.is_closed() || sejak.elapsed() > DIAM { continue; }
-            match timeout(batas, k.try_send_request(p)).await.map_err(|_| "server asal terlalu lama menjawab".to_owned())? {
+            match tunggu(arus.as_deref(), batas, k.try_send_request(p)).await.map_err(lama)? {
                 Ok(j) => return Ok(jawab(j, k)),
                 // sambungan lama ternyata sudah ditutup sebelum permintaannya terkirim: aman diulang
                 Err(mut e) => match e.take_message() { Some(x) => p = x, None => return Err(e.into_error().to_string()) },
             }
         }
         let mut k = timeout(Duration::from_secs(10), self.sambung(asal)).await.map_err(|_| "server asal tidak bisa dihubungi".to_owned())??;
-        let j = timeout(batas, k.send_request(p)).await.map_err(|_| "server asal terlalu lama menjawab".to_owned())?.map_err(|e| e.to_string())?;
+        let j = tunggu(arus.as_deref(), batas, k.send_request(p)).await.map_err(lama)?.map_err(|e| e.to_string())?;
         Ok(jawab(j, k))
     }
     async fn alamat(&self, asal: &Asal) -> std::io::Result<Vec<SocketAddr>> {
