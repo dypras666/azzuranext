@@ -10,5 +10,5 @@ text{font:13px system-ui,-apple-system,"Segoe UI",sans-serif;fill:#191919}
 </style>
 <rect class="alas" x=".5" y=".5" width="409" height="197" rx="8"/>
 <text x="16" y="28" class="judul">Yang lulus</text>
-<text x="16" y="72" class="besar">49 / 49</text><text x="16" y="91" class="redup">uji unit</text><text x="208" y="72" class="besar">95 / 95</text><text x="208" y="91" class="redup">uji dari luar, di STB</text><text x="16" y="146" class="besar">1.922 / 1.924</text><text x="16" y="165" class="redup">jawaban sama persis</text><text x="208" y="146" class="besar">1.770 / 1.770</text><text x="208" y="165" class="redup">permintaan diputar ulang</text>
+<text x="16" y="72" class="besar">50 / 50</text><text x="16" y="91" class="redup">uji unit</text><text x="208" y="72" class="besar">96 / 96</text><text x="208" y="91" class="redup">uji dari luar, di STB</text><text x="16" y="146" class="besar">1.922 / 1.924</text><text x="16" y="165" class="redup">jawaban sama persis</text><text x="208" y="146" class="besar">1.770 / 1.770</text><text x="208" y="165" class="redup">permintaan diputar ulang</text>
 </svg>

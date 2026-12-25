@@ -108,5 +108,5 @@ const setelan = (nilai) => ['Heap 160 MB, arena 2', '+ arena 1, ambang trim 128 
 deretan('setelan-ram', 'RAM menurut setelan', 'MB', setelan([159, 90, 77, 72, 109]));
 deretan('setelan-cpu', 'CPU total menurut setelan', 'detik', setelan([55, 60, 59, 67, 59]));
 
-ubin('lulus', 'Yang lulus', [['49 / 49', 'uji unit'], ['95 / 95', 'uji dari luar, di STB'], ['1.922 / 1.924', 'jawaban sama persis'], ['1.770 / 1.770', 'permintaan diputar ulang']]);
+ubin('lulus', 'Yang lulus', [['50 / 50', 'uji unit'], ['96 / 96', 'uji dari luar, di STB'], ['1.922 / 1.924', 'jawaban sama persis'], ['1.770 / 1.770', 'permintaan diputar ulang']]);
 ubin('menyala', 'Menyala, tidur, dan bangun', [['0,7 detik', 'siap melayani'], ['0,5 MB', 'RAM saat Node tidur', '132 MB saat sepi'], ['2,4 detik', 'halaman baru saat Node tidur'], ['6,5 MB', 'paket kode jadi per build']]);
