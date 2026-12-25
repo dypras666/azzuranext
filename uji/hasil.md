@@ -143,6 +143,7 @@ Semua pelayan menerima permintaan yang sama pada saat yang sama. Waktu tunggu di
 | Permintaan | – | 470 | 2.196 |
 | Halaman yang disusun Node | – | 325 | 1.043 |
 | Gagal | – | 0 | 0 |
+| Waktu Node terjaga (%) | – | – | 99 |
 
 | Dijawab dari mana, 32 menit | % permintaan |
 |---|---|
@@ -213,9 +214,9 @@ Semua pelayan menerima permintaan yang sama pada saat yang sama. Waktu tunggu di
 
 | Uji | Tempat | Lulus |
 |---|---|---|
-| Unit | Windows | 46 / 46 |
-| Dari luar | STB | 90 / 90 |
-| Dari luar | Windows | 85 / 85 |
+| Unit | Windows | 48 / 48 |
+| Dari luar | STB | 95 / 95 |
+| Dari luar | Windows | 91 / 91 |
 | Permintaan yang diputar ulang | STB | 1.770 / 1.770 |
 
 | Dibandingkan dengan Next.js asli | Jumlah |
