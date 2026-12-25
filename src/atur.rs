@@ -1,19 +1,19 @@
 //! Setelan: gabungan `azzuranext.json` (boleh tidak ada), variabel lingkungan, dan berkas hasil build Next.js.
-use crate::rute::Rute;
+use crate::{foto, rute::Rute};
 use hyper::header::{HeaderName, HeaderValue};
 use serde_json::Value;
 use std::{collections::HashMap, fs, path::{Path, PathBuf}};
 
-/// Server tujuan penerusan, misalnya `https://www.contoh.id`.
+/// Server tujuan penerusan, misalnya `https://www.contoh.id`. `umum`: hanya boleh berada di internet, karena alamatnya datang dari pengunjung.
 #[derive(Clone, Debug, PartialEq)]
-pub struct Asal { pub tls: bool, pub nama: String, pub port: u16 }
+pub struct Asal { pub tls: bool, pub nama: String, pub port: u16, pub umum: bool }
 
 impl Asal {
     pub fn baca(s: &str) -> Option<Asal> {
         let (tls, sisa) = match s.split_once("://") { Some(("https", x)) => (true, x), Some(("http", x)) => (false, x), _ => return None };
         let sisa = sisa.trim_end_matches('/');
         let (nama, port) = match sisa.rsplit_once(':') { Some((n, p)) => (n, p.parse().ok()?), None => (sisa, if tls { 443 } else { 80 }) };
-        (!nama.is_empty() && !nama.contains(['/', '?', '@'])).then(|| Asal { tls, nama: nama.into(), port })
+        (!nama.is_empty() && !nama.contains(['/', '?', '@'])).then(|| Asal { tls, nama: nama.into(), port, umum: false })
     }
     /// Alamat lengkap dipecah menjadi server dan jalurnya (selalu diawali garis miring).
     pub fn baca_url(s: &str) -> Option<(Asal, String)> {
@@ -102,6 +102,8 @@ pub struct Atur {
     pub garis_miring: bool,
     pub gambar_jalur: String,
     pub gambar_format: Vec<String>,
+    /// Aturan foto yang bisa diolah tanpa Node. None berarti semuanya lewat Node.
+    pub foto: Option<foto::Aturan>,
     pub i18n: bool,
     pub syarat: Vec<(Pola, Kunci)>,
     pub pakai_host: bool,
@@ -134,7 +136,7 @@ impl Atur {
         let akar = akar.to_str().and_then(|s| s.strip_prefix(r"\\?\")).map(PathBuf::from).unwrap_or(akar);
         let s = json(&akar.join("azzuranext.json"))?.unwrap_or(Value::Null);
         if !s.is_null() && !s.is_object() { return Err("azzuranext.json harus berupa objek".into()); }
-        const KENAL: [&str; 20] = ["dist", "node", "opsiNode", "lingkungan", "sebelum", "simpan", "teruskan", "hilang", "tidur", "tunda", "batasRam", "batasDisk", "serentak", "serentakBot", "segarBot", "arsip", "jatahBot", "pantau", "folderSimpanan", "alamat"];
+        const KENAL: [&str; 21] = ["dist", "node", "opsiNode", "lingkungan", "sebelum", "simpan", "teruskan", "hilang", "tidur", "tunda", "batasRam", "batasDisk", "serentak", "serentakBot", "segarBot", "arsip", "jatahBot", "pantau", "gambar", "folderSimpanan", "alamat"];
         if let Some(k) = s.as_object().and_then(|o| o.keys().find(|k| !KENAL.contains(&k.as_str()))) { return Err(format!("azzuranext.json: setelan \"{k}\" tidak dikenal")); }
         let angka = |k: &str, bawaan: u64| -> Result<u64, String> { match &s[k] { Value::Null => Ok(bawaan), v => v.as_u64().ok_or(format!("azzuranext.json: \"{k}\" harus angka bulat")) } };
         let asal = |k: &str, v: &Value| -> Result<Asal, String> { v.as_str().and_then(Asal::baca).ok_or(format!("azzuranext.json: \"{k}\" harus alamat server, misalnya https://www.contoh.id")) };
@@ -211,6 +213,12 @@ impl Atur {
             }
         };
 
+        let tajuk: Vec<_> = rute["headers"].as_array().into_iter().flatten().filter_map(|a| a["source"].as_str()).map(Pola::baca).collect();
+        let gambar_jalur = konfig["images"]["path"].as_str().unwrap_or("/_next/image").trim_end_matches('/').to_owned();
+        let olah = match &s["gambar"] { Value::Null | Value::Bool(true) => true, Value::Bool(false) => false, _ => return Err("azzuranext.json: \"gambar\" harus true atau false".into()) };
+        // tajuk tambahan dari next.config hanya bisa dipasang Next sendiri
+        let foto = if olah && !tajuk.iter().any(|p| p.kena(&gambar_jalur)) && konfig["experimental"]["imgOptSafeMode"]["nextImage"] != true { foto::Aturan::baca(&konfig["images"]) } else { None };
+
         let simpanan = teks(&s["folderSimpanan"]).map(|p| akar.join(p)).unwrap_or(dist.join("cache").join("azzuranext"));
         Ok(Atur {
             alamat: teks(&s["alamat"]).or_else(|| std::env::var("AZN_ALAMAT").ok()).unwrap_or("0.0.0.0".into()),
@@ -227,12 +235,11 @@ impl Atur {
             segar_bot: angka("segarBot", 3600)?.min(31536000) as u32,
             arsip: angka("arsip", 0)?.min(2592000) as u32, jatah_bot: angka("jatahBot", 0)?.min(6000) as u32, pantau,
             simpanan, build, basis, garis_miring,
-            gambar_jalur: konfig["images"]["path"].as_str().unwrap_or("/_next/image").trim_end_matches('/').to_owned(),
-            gambar_format: daftar(&konfig["images"]["formats"]),
+            gambar_jalur,
+            gambar_format: daftar(&konfig["images"]["formats"]), foto,
             i18n: !konfig["i18n"].is_null(),
             syarat, pakai_host,
-            tajuk: rute["headers"].as_array().into_iter().flatten().filter_map(|a| a["source"].as_str()).map(Pola::baca).collect(),
-            penengah, rute: rute_berkas, halaman, akar, dist, nama_dist,
+            tajuk, penengah, rute: rute_berkas, halaman, akar, dist, nama_dist,
         })
     }
     pub fn lewat_penengah(&self, jalur: &str) -> bool { self.penengah.iter().any(|p| p.kena(jalur)) }
@@ -246,7 +253,7 @@ mod uji {
     use super::*;
     #[test]
     fn asal_dibaca() {
-        assert_eq!(Asal::baca("https://www.contoh.id/"), Some(Asal { tls: true, nama: "www.contoh.id".into(), port: 443 }));
+        assert_eq!(Asal::baca("https://www.contoh.id/"), Some(Asal { tls: true, nama: "www.contoh.id".into(), port: 443, umum: false }));
         assert_eq!(Asal::baca("http://127.0.0.1:9000").unwrap().host(), "127.0.0.1:9000");
         for x in ["ftp://a", "contoh.id", "https://", "https://a@b", "https://a/b"] { assert_eq!(Asal::baca(x), None, "{x}"); }
         let u = |s| Asal::baca_url(s).map(|(a, j)| (a.host(), j));

@@ -1,5 +1,11 @@
 # Cortex-A53 di S905X dan sejenisnya. Biner ini memakai instruksi AES, SHA-2, dan CRC milik CPU itu,
-# jadi hapus baris rustflags kalau CPU sasarannya tidak punya (misalnya Raspberry Pi 4).
+# jadi hapus baris rustflags dan CFLAGS kalau CPU sasarannya tidak punya (misalnya Raspberry Pi 4).
 [target.aarch64-unknown-linux-musl]
 linker = "rust-lld"
 rustflags = ["-Ctarget-cpu=cortex-a53"]
+
+# Untuk bagian C: ring, libwebp, dan mozjpeg. Yang kedua mengizinkan mozjpeg membaca /proc/cpuinfo,
+# karena di Cortex-A53 ada instruksi yang lebih baik tidak dipakai.
+[env]
+CFLAGS_aarch64_unknown_linux_musl = "-mcpu=cortex-a53"
+MOZJPEG_ALLOW_PROC_FOPEN = "1"

@@ -4,6 +4,8 @@ mod angka;
 mod atur;
 mod badan;
 mod berkas;
+mod foto;
+mod gambar;
 mod jalur;
 mod kunci;
 mod layan;

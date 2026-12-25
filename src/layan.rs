@@ -1,10 +1,10 @@
 //! Pelayan utama: memutuskan dari mana setiap permintaan dijawab.
 //! Urutannya: server lain, berkas statis, redirect garis miring, simpanan, baru Node.
-use crate::{angka::{Angka, tambah}, atur::{Asal, Atur, Kunci as Syarat, Terusan}, badan::{Badan, kumpul}, berkas::{self, Berkas}, jalur, kunci::{self, Kunci, Peminta, Ragam}, mesin::Mesin, padat, pantau::Pantau, rute, simpan::{Isi, Simpanan, Temu, kini}, tajuk::{self, RAGU, SETAHUN}, terus::Terus};
+use crate::{angka::{Angka, tambah}, atur::{Asal, Atur, Kunci as Syarat, Terusan}, badan::{Badan, kumpul, kumpul_semua}, berkas::{self, Berkas}, foto, gambar, jalur, kunci::{self, Kunci, Peminta, Ragam}, mesin::Mesin, padat, pantau::Pantau, rute, simpan::{Isi, Simpanan, Temu, kini}, tajuk::{self, RAGU, SETAHUN}, terus::Terus};
 use bytes::Bytes;
 use hyper::{HeaderMap, Method, Request, Response, StatusCode, Uri, Version, body::{Body, Incoming}, header::{self, HeaderName, HeaderValue}, http::response::Parts};
 use std::{cell::{Cell, RefCell}, collections::{HashMap, HashSet, VecDeque}, convert::Infallible, rc::Rc, time::{Duration, Instant, UNIX_EPOCH}};
-use tokio::{sync::{Notify, oneshot}, task::{spawn_blocking, spawn_local}, time::{sleep_until, timeout}};
+use tokio::{sync::{Notify, Semaphore, oneshot}, task::{spawn_blocking, spawn_local}, time::{sleep_until, timeout}};
 
 const DARI: HeaderName = HeaderName::from_static("x-dari");
 const CACHE_NEXT: HeaderName = HeaderName::from_static("x-nextjs-cache");
@@ -14,10 +14,13 @@ const ASAL_PEMINTA: [HeaderName; 4] = [header::HOST, HeaderName::from_static("x-
 /// Jawaban lebih besar dari ini dialirkan saja, tidak disimpan.
 const BATAS_ISI: usize = 8 << 20;
 const ANTRE_MAKS: usize = 300;
+/// Foto asal yang lebih besar dari ini diserahkan ke Node.
+const BATAS_FOTO: usize = 20 << 20;
 const JAM: u32 = 3600;
 const HARI: u32 = 24 * JAM;
 /// Setelah gagal disegarkan, halaman yang sama baru dicoba lagi setelah selama ini.
 const COBA_LAGI: u32 = 60;
+const WEBP: &str = "image/webp";
 /// Untuk halaman yang pasti disimpan: dianggap bot oleh Next, sehingga HTML-nya langsung lengkap tanpa potongan susulan.
 const UA_HALAMAN: &str = "Mozilla/5.0 (compatible; azzuranext; Bingbot)";
 const UA_RSC: &str = "Mozilla/5.0 (X11; Linux aarch64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36";
@@ -28,7 +31,8 @@ const UA_RSC: &str = "Mozilla/5.0 (X11; Linux aarch64) AppleWebKit/537.36 (KHTML
 #[derive(Clone)]
 struct Tugas { jalur: String, kueri: Option<String>, ragam: Ragam, asal: Vec<(HeaderName, HeaderValue)>, paksa: Option<Umur>, isr: bool, utama: Kunci, penuh: Kunci }
 
-enum Hasil { Ada(Rc<Isi>), Lewat(Box<Response<Badan>>), Gagal(String) }
+/// `Ada` disertai siapa yang membuatnya, untuk tajuk x-dari.
+enum Hasil { Ada(Rc<Isi>, &'static str), Lewat(Box<Response<Badan>>), Gagal(String) }
 #[derive(Clone, Copy)]
 struct Umur { segar: u32, basi: u32, tanpa_kueri: bool }
 
@@ -59,6 +63,9 @@ pub struct Pelayan {
     ada_tugas: Notify,
     pantau: Option<Rc<Pantau>>,
     laju: Laju,
+    /// Banyaknya foto yang boleh diambil dan dikecilkan bersamaan.
+    ambil_foto: Semaphore,
+    olah_foto: Semaphore,
 }
 
 /// Selama ini dipegang, permintaan yang sama menunggu hasilnya, tidak ikut menyusun.
@@ -82,6 +89,8 @@ fn nanti() -> Response<Badan> {
     j.headers_mut().insert(header::RETRY_AFTER, HeaderValue::from_static("300"));
     j
 }
+/// Kalimatnya sama dengan jawaban Next untuk foto yang tidak ada di server asalnya.
+fn foto_salah(s: StatusCode) -> Response<Badan> { polos(s, "text/plain; charset=utf-8", "\"url\" parameter is valid but upstream response is invalid") }
 fn teks<'a>(t: &'a HeaderMap, n: impl header::AsHeaderName) -> &'a str { t.get(n).and_then(|v| v.to_str().ok()).unwrap_or("") }
 fn nilai(s: &str) -> HeaderValue { HeaderValue::from_str(s).unwrap_or(HeaderValue::from_static("")) }
 
@@ -90,7 +99,7 @@ impl Pelayan {
         let berkas = berkas::kumpul(&atur);
         let pantau = atur.pantau.clone().map(|a| Pantau::baru(a, simpanan.folder().join("pantauan")));
         let laju = Laju::baru(atur.jatah_bot);
-        let p = Rc::new(Pelayan { atur, berkas, simpanan, mesin, terus: Terus::default(), angka, terbang: Default::default(), tak_tersimpan: Default::default(), antre: Default::default(), ada_tugas: Notify::new(), pantau, laju });
+        let p = Rc::new(Pelayan { atur, berkas, simpanan, mesin, terus: Terus::default(), angka, terbang: Default::default(), tak_tersimpan: Default::default(), antre: Default::default(), ada_tugas: Notify::new(), pantau, laju, ambil_foto: Semaphore::new(6), olah_foto: Semaphore::new(2) });
         spawn_local(p.clone().penyegar());
         p
     }
@@ -153,7 +162,11 @@ impl Pelayan {
     async fn lewat_simpanan(self: &Rc<Self>, p: Request<Incoming>, j: String, kueri: Option<String>) -> Response<Badan> {
         let (a, t) = (&self.atur, p.headers());
         let gambar = j.trim_end_matches('/') == a.gambar_jalur;
-        let ragam = kunci::ragam(t, gambar, &a.gambar_format);
+        let siapa = kunci::peminta(teks(t, header::USER_AGENT));
+        let mut ragam = kunci::ragam(t, gambar, &a.gambar_format);
+        // Bot biasanya meminta `*/*`. Mereka cukup diberi salinan WebP yang sudah ada, atau foto aslinya.
+        let seadanya = siapa != Peminta::Orang && a.foto.is_some() && ragam == Ragam::Gambar(String::new()) && kunci::terima_semua(t);
+        if seadanya { ragam = Ragam::Gambar(WEBP.into()); }
         let k = match &ragam { Ragam::Rsc { .. } => jalur::pisah_rsc(kueri.as_deref()).0, Ragam::Gambar(_) => kueri.as_deref().map(jalur::kueri_urut), Ragam::Halaman => kueri.clone().filter(|k| !k.is_empty()) };
         let asal: Vec<_> = ASAL_PEMINTA.iter().filter_map(|n| Some((n.clone(), t.get(n)?.clone()))).collect();
         let host = if gambar { String::new() } else { ASAL_PEMINTA.map(|n| teks(t, n)).join("\u{1}") };
@@ -164,7 +177,6 @@ impl Pelayan {
         };
         let isr = rute::isr(&a.halaman, &j).is_some();
         let tugas = Tugas { isr, utama: Kunci::baru(&j, None, &ragam, if a.pakai_host { &host } else { "" }), penuh: Kunci::baru(&j, Some(k.as_deref().unwrap_or("")), &ragam, &host), jalur: j, kueri: k, ragam, asal, paksa };
-        let siapa = kunci::peminta(teks(t, header::USER_AGENT));
         let temu = self.cari(&tugas).await;
         if let Some((x, sidik)) = &temu && !x.hangus {
             let umur = kini().saturating_sub(x.waktu);
@@ -181,10 +193,15 @@ impl Pelayan {
             if !x.usang && !x.isi.ragu() && self.masih_berlaku(x.waktu).await { tambah(&self.angka.simpanan, 1); return self.sajikan(&x.isi, "HIT", "simpanan", t); }
             if self.simpanan.ditunda(*sidik) { tambah(&self.angka.basi, 1); return self.sajikan(&x.isi, "STALE", "simpanan-darurat", t); }
         }
-        if siapa == Peminta::Perayap && !self.laju.giliran().await { tambah(&self.angka.ditolak, 1); return nanti(); }
+        if seadanya && let Some(j) = self.foto_utuh(&tugas, p.method(), t).await { return j; }
+        if siapa == Peminta::Perayap {
+            // halaman dari build sebelumnya sudah cukup untuk perayap
+            if temu.is_none() && tugas.ragam == Ragam::Halaman && let Some(i) = self.halaman_lama(&tugas).await { tambah(&self.angka.basi, 1); return self.sajikan(&i, "STALE", "simpanan-lama", t); }
+            if !self.laju.giliran().await { tambah(&self.angka.ditolak, 1); return nanti(); }
+        }
         let (kepala, _) = p.into_parts();
         match self.susun(tugas, kepala.headers.clone(), siapa != Peminta::Orang).await {
-            Hasil::Ada(i) => self.sajikan(&i, "MISS", "node", &kepala.headers),
+            Hasil::Ada(i, dari) => self.sajikan(&i, "MISS", dari, &kepala.headers),
             Hasil::Lewat(x) => { tambah(&self.angka.lewat, 1); self.alirkan(*x, &kepala.headers, &kepala.method) }
             Hasil::Gagal(e) => {
                 tambah(&self.angka.gagal, 1);
@@ -203,7 +220,14 @@ impl Pelayan {
 
     async fn cari(&self, t: &Tugas) -> Option<(Temu, u128)> {
         if let Some(x) = self.simpanan.ambil(&t.utama).await { return Some((x, t.utama.sidik)); }
+        // foto dari build sebelumnya masih berlaku
+        if matches!(t.ragam, Ragam::Gambar(_)) { self.simpanan.wariskan(&t.penuh).await; }
         self.simpanan.ambil(&t.penuh).await.map(|x| (x, t.penuh.sidik))
+    }
+
+    async fn halaman_lama(&self, t: &Tugas) -> Option<Rc<Isi>> {
+        if let Some(i) = self.simpanan.halaman_lama(&t.utama).await { return Some(i); }
+        self.simpanan.halaman_lama(&t.penuh).await
     }
 
     async fn susun(self: &Rc<Self>, t: Tugas, asli: HeaderMap, bot: bool) -> Hasil {
@@ -213,7 +237,7 @@ impl Pelayan {
         let kembar = if bisa_dibagi { self.terbang.borrow().get(&sidik).cloned() } else { None };
         if let Some(n) = kembar {
             let _ = timeout(Duration::from_secs(60), n.notified()).await;
-            if let Some((x, _)) = self.cari(&t).await && !x.hangus && kini().saturating_sub(x.waktu) <= x.isi.segar.max(5) { return Hasil::Ada(x.isi); }
+            if let Some((x, _)) = self.cari(&t).await && !x.hangus && kini().saturating_sub(x.waktu) <= x.isi.segar.max(5) { return Hasil::Ada(x.isi, "simpanan"); }
         }
         let sendiri = bisa_dibagi && !self.terbang.borrow().contains_key(&sidik);
         let terbang = sendiri.then(|| { self.terbang.borrow_mut().insert(sidik, Rc::new(Notify::new())); Terbang { p: self.clone(), sidik } });
@@ -221,7 +245,7 @@ impl Pelayan {
         let (ke, dari) = oneshot::channel();
         let s = self.clone();
         spawn_local(async move {
-            let h = s.dari_node(&t, Some(asli), bot).await;
+            let h = s.kerjakan(&t, Some(asli), bot).await;
             s.catat_tersimpan(sidik, &h);
             drop(terbang);
             let _ = ke.send(h);
@@ -232,7 +256,7 @@ impl Pelayan {
     fn catat_tersimpan(&self, sidik: u128, h: &Hasil) {
         let mut x = self.tak_tersimpan.borrow_mut();
         match h {
-            Hasil::Ada(_) => { x.remove(&sidik); }
+            Hasil::Ada(..) => { x.remove(&sidik); }
             Hasil::Lewat(_) => { if x.len() >= 2000 { x.clear(); } x.insert(sidik); }
             Hasil::Gagal(_) => {}
         }
@@ -241,13 +265,14 @@ impl Pelayan {
     fn permintaan(&self, t: &Tugas, asli: Option<HeaderMap>) -> Result<Request<Badan>, String> {
         // Tajuk peminta hanya dipakai kalau belum tentu disimpan. Selain itu dibuat seragam supaya salinannya netral, dan isi yang tidak berubah bisa dikenali.
         // Range ikut diteruskan: jawaban sebagian (206) tidak pernah disimpan, dan halaman biasa toh dijawab utuh.
+        let terima = match &t.ragam { Ragam::Gambar(f) if !f.is_empty() => Some(nilai(&format!("{f},image/*;q=0.8"))), _ => None };
         let mut h = match asli.filter(|_| t.paksa.is_none() && !t.isr) {
-            Some(mut h) => { tajuk::buang_hop(&mut h); for n in [header::IF_NONE_MATCH, header::IF_MODIFIED_SINCE, header::IF_MATCH, header::IF_UNMODIFIED_SINCE, header::ACCEPT_ENCODING, header::CONTENT_LENGTH] { h.remove(n); } h }
+            Some(mut h) => { tajuk::buang_hop(&mut h); for n in [header::IF_NONE_MATCH, header::IF_MODIFIED_SINCE, header::IF_MATCH, header::IF_UNMODIFIED_SINCE, header::ACCEPT_ENCODING, header::CONTENT_LENGTH] { h.remove(n); } if let Some(v) = terima { h.insert(header::ACCEPT, v); } h }
             None => {
                 let mut h = HeaderMap::new();
                 h.extend(t.asal.iter().cloned());
                 h.insert(header::USER_AGENT, HeaderValue::from_static(if matches!(t.ragam, Ragam::Rsc { .. }) { UA_RSC } else { UA_HALAMAN }));
-                h.insert(header::ACCEPT, match &t.ragam { Ragam::Gambar(f) if !f.is_empty() => nilai(&format!("{f},image/*;q=0.8")), _ => HeaderValue::from_static("*/*") });
+                h.insert(header::ACCEPT, terima.unwrap_or(HeaderValue::from_static("*/*")));
                 h
             }
         };
@@ -263,6 +288,89 @@ impl Pelayan {
         let mut p = Request::new(Badan::kosong());
         (*p.uri_mut(), *p.headers_mut()) = (uri, h);
         Ok(p)
+    }
+
+    async fn kerjakan(self: &Rc<Self>, t: &Tugas, asli: Option<HeaderMap>, bot: bool) -> Hasil {
+        match self.dari_foto(t).await { Some(h) => h, None => self.dari_node(t, asli, bot).await }
+    }
+
+    async fn minta_foto(&self, m: &foto::Minta, cara: Method, t: Option<&HeaderMap>) -> Result<Response<Badan>, String> {
+        let mut h = HeaderMap::new();
+        h.insert(header::HOST, nilai(&m.asal.host()));
+        h.insert(header::USER_AGENT, HeaderValue::from_static("azzuranext"));
+        h.insert(header::ACCEPT, HeaderValue::from_static("image/*"));
+        for n in [header::IF_NONE_MATCH, header::IF_MODIFIED_SINCE] { if let Some(v) = t.and_then(|t| t.get(&n)) { h.insert(n, v.clone()); } }
+        let mut q = Request::new(Badan::kosong());
+        (*q.method_mut(), *q.uri_mut(), *q.headers_mut()) = (cara, m.jalur.parse().map_err(|_| "alamat tidak sah".to_owned())?, h);
+        self.terus.minta(&m.asal, q).await
+    }
+    fn tajuk_foto(a: &foto::Aturan, m: &foto::Minta, jenis: Option<&'static str>, umur: u32) -> Vec<(HeaderName, HeaderValue)> {
+        let mut h = vec![(header::VARY, HeaderValue::from_static("Accept")), (header::CACHE_CONTROL, nilai(&format!("public, max-age={umur}, must-revalidate")))];
+        let Some(jenis) = jenis else { return h };
+        h.extend([(header::CONTENT_TYPE, HeaderValue::from_static(jenis)), (header::CONTENT_DISPOSITION, a.sifat(m, jenis))]);
+        h.extend(a.csp.clone().map(|c| (header::CONTENT_SECURITY_POLICY, c)));
+        h
+    }
+
+    /// Mengambil dan mengecilkan foto tanpa Node, dengan hasil dan tajuk seperti `/_next/image`. None berarti biar Node yang mengerjakan.
+    async fn dari_foto(&self, t: &Tugas) -> Option<Hasil> {
+        let a = self.atur.foto.as_ref()?;
+        let webp = match &t.ragam { Ragam::Gambar(f) if f.is_empty() => false, Ragam::Gambar(f) if f == WEBP => true, _ => return None };
+        let m = a.minta(t.kueri.as_deref()?)?;
+        let izin = self.ambil_foto.acquire().await.ok()?;
+        let ambil = async {
+            let (k, b) = self.minta_foto(&m, Method::GET, None).await?.into_parts();
+            if !k.status.is_success() || k.headers.contains_key(header::CONTENT_ENCODING) { return Ok((k, None)); }
+            Ok::<_, String>((k, Some(kumpul_semua(b, a.batas.min(BATAS_FOTO)).await)))
+        };
+        let (k, isi) = match timeout(Duration::from_secs(30), ambil).await { Ok(Ok(x)) => x, Ok(Err(e)) => return Some(Hasil::Gagal(e)), Err(_) => return Some(Hasil::Gagal("foto terlalu lama diambil".into())) };
+        let isi = match isi {
+            Some(Ok(b)) => b,
+            Some(Err(_)) => return None,
+            None if k.status.is_client_error() => return Some(Hasil::Lewat(Box::new(foto_salah(k.status)))),
+            None if k.status.is_server_error() => return Some(Hasil::Gagal(format!("{} menjawab {}", m.asal.nama, k.status.as_u16()))),
+            None => return None,
+        };
+        let umur = tajuk::aturan(&k.headers).segar.unwrap_or(0).max(a.umur);
+        let (asal, lebar, mutu, atur) = (isi.clone(), m.lebar as usize, m.mutu, gambar::Setelan { svg: a.svg, ..Default::default() });
+        let jadi = { let _giliran = self.olah_foto.acquire().await.ok()?; spawn_blocking(move || gambar::olah(&asal, lebar, mutu, webp, &atur)).await.ok()? };
+        let (badan, jenis, umur) = match jadi {
+            gambar::Hasil::Baru(b, jenis) => (Bytes::from(b), jenis, umur),
+            gambar::Hasil::Asal(jenis, gagal) => (isi, jenis, if gagal { a.umur } else { umur }),
+            gambar::Hasil::Tolak(s, pesan) => return Some(Hasil::Lewat(Box::new(polos(StatusCode::from_u16(s).unwrap_or(StatusCode::BAD_REQUEST), "text/plain; charset=utf-8", pesan)))),
+            gambar::Hasil::Node(_) => return None,
+        };
+        drop(izin);
+        tambah(&self.angka.gambar, 1);
+        let mut tajuk = Self::tajuk_foto(a, &m, Some(jenis), umur);
+        tajuk.push((CACHE_NEXT, HeaderValue::from_static("MISS")));
+        if badan.len() > BATAS_ISI {
+            let mut j = Response::new(Badan::isi(badan));
+            j.headers_mut().extend(tajuk);
+            return Some(Hasil::Lewat(Box::new(j)));
+        }
+        let etag = kunci::sidik(&badan) as u64;
+        Some(Hasil::Ada(self.simpanan.taruh(&t.penuh, Isi { status: 200, tajuk, badan, gzip: false, tanpa_kueri: false, waktu: kini(), segar: umur, basi: 0, etag }), "gambar"))
+    }
+
+    /// Foto asli untuk bot: tidak ada yang perlu dikecilkan maupun disimpan demi mereka. None kalau jawabannya di luar dugaan.
+    async fn foto_utuh(&self, t: &Tugas, cara: &Method, h: &HeaderMap) -> Option<Response<Badan>> {
+        let a = self.atur.foto.as_ref()?;
+        let m = a.minta(t.kueri.as_deref()?)?;
+        let (k, b) = self.minta_foto(&m, cara.clone(), Some(h)).await.ok()?.into_parts();
+        if k.status.is_client_error() { return Some(foto_salah(k.status)); }
+        let jenis = ["image/jpeg", "image/png", WEBP, "image/gif"].into_iter().find(|j| teks(&k.headers, header::CONTENT_TYPE) == *j);
+        let jenis = match k.status { StatusCode::OK if !k.headers.contains_key(header::CONTENT_ENCODING) => Some(jenis?), StatusCode::NOT_MODIFIED => None, _ => return None };
+        tambah(&self.angka.foto, 1);
+        let mut j = Response::new(b);
+        *j.status_mut() = k.status;
+        let h = j.headers_mut();
+        for (n, v) in Self::tajuk_foto(a, &m, jenis, tajuk::aturan(&k.headers).segar.unwrap_or(0).max(a.umur)) { h.insert(n, v); }
+        for n in [header::CONTENT_LENGTH, header::ETAG, header::LAST_MODIFIED] { if let Some(v) = k.headers.get(&n) { h.insert(n, v.clone()); } }
+        // jenisnya kata server asal, jadi browser dilarang menebak sendiri
+        h.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
+        h.insert(DARI, HeaderValue::from_static("asal"));
+        Some(j)
     }
 
     /// Meminta satu jawaban ke Node, lalu menyimpannya kalau boleh.
@@ -297,9 +405,9 @@ impl Pelayan {
         if let Some(lama) = self.simpanan.ambil(kunci).await && lama.isi.etag == etag && lama.isi.status == baru.status && lama.isi.segar == baru.segar && lama.isi.tajuk.len() == baru.tajuk.len() {
             tambah(&self.angka.tetap, 1);
             self.simpanan.masih_sama(kunci.sidik);
-            return Hasil::Ada(lama.isi);
+            return Hasil::Ada(lama.isi, "node");
         }
-        Hasil::Ada(self.simpanan.taruh(kunci, baru))
+        Hasil::Ada(self.simpanan.taruh(kunci, baru), "node")
     }
 
     /// Berapa lama jawaban ini boleh disimpan. None berarti tidak boleh.
@@ -516,8 +624,8 @@ impl Pelayan {
             if perlu.is_empty() { self.ada_tugas.notified().await; continue; }
             if !self.mesin.siap() && mulai.elapsed().as_secs() < self.atur.tunda && perlu.len() < 8 { let _ = timeout(Duration::from_secs(1), self.ada_tugas.notified()).await; continue; }
             let Some((t, sidik)) = perlu.pop_front() else { continue };
-            match self.dari_node(&t, None, true).await {
-                Hasil::Ada(_) => { tambah(&self.angka.disegarkan, 1); self.simpanan.batal_antre(sidik, 0); }
+            match self.kerjakan(&t, None, true).await {
+                Hasil::Ada(..) => { tambah(&self.angka.disegarkan, 1); self.simpanan.batal_antre(sidik, 0); }
                 // halaman sudah dihapus atau tidak lagi boleh disimpan
                 Hasil::Lewat(j) if !j.status().is_server_error() => self.simpanan.hapus(sidik),
                 // Node atau server data sedang bermasalah: pertahankan yang lama

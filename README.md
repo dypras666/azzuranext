@@ -14,13 +14,24 @@ Setiap permintaan dijawab dari tempat pertama yang bisa:
 2. **Berkas statis** dari `.next/static` dan `public`, dipadatkan sekali lalu disimpan.
 3. **Redirect garis miring** bawaan Next.js.
 4. **Simpanan di disk**: halaman ISR, data RSC, dan gambar hasil optimasi. Isinya sudah gzip, jadi tinggal dikirim.
-5. **Node**, kalau empat di atas tidak bisa menjawab. Permintaan kembar digabung, dan bot antre di jalur terpisah.
+5. **Pengecil gambar** untuk `/_next/image`, dikerjakan di Rust tanpa Node.
+6. **Node**, kalau lima di atas tidak bisa menjawab. Permintaan kembar digabung, dan bot antre di jalur terpisah.
 
 Halaman yang basi tetap langsung dikirim, lalu disusun ulang di belakang. Kalau Node atau API gagal, salinan lama dipertahankan: halaman yang disusun selagi `fetch` ke server data gagal ditandai, tidak menggantikan salinan yang bagus, dan hanya disimpan sebentar.
 
 Pengunjung dibedakan menurut User-Agent. Mesin pencari dan pratinjau tautan boleh mendapat salinan yang lebih tua (`segarBot`), sedangkan perayap lain seperti alat SEO dan pengumpul data AI cukup dengan salinan sampai 30 hari tanpa penyusunan ulang.
 
+Setelah aplikasi dibangun ulang, gambar yang sudah jadi langsung dipakai lagi. Halaman lama hanya diberikan ke perayap; orang dan mesin pencari selalu mendapat halaman dari build yang baru.
+
 Next.js tidak lagi menulis simpanannya sendiri ke disk. `revalidateTag` dan `revalidatePath` di aplikasi tetap berfungsi.
+
+### Gambar
+
+Aturan `images` di `next.config` tetap berlaku: ukuran, mutu, `remotePatterns`, umur simpanan, dan penolakannya sama dengan Next.js. Hasilnya WebP, atau JPEG untuk peminta yang tidak mengenal WebP. JPEG dan PNG dikecilkan sambil dibaca, jadi foto besar pun hanya butuh beberapa MB RAM.
+
+- Bot yang menerima jenis gambar apa saja diberi salinan WebP yang sudah ada, atau foto aslinya kalau belum ada.
+- AVIF, GIF diam, PNG berjalin, PNG untuk peminta tanpa WebP, dan foto CMYK masih dikerjakan Node.
+- `loader` sendiri, `unoptimized`, dan `headers()` yang mengenai `/_next/image` membuat semua gambar tetap lewat Node.
 
 ## Pasang
 
@@ -88,7 +99,8 @@ Semua grafik dan tabel angkanya ada di [uji/hasil.md](uji/hasil.md).
 | `tidur` | `300` | Node ditidurkan setelah sepi sekian detik |
 | `tunda` | `20` | Lama menunggu halaman basi terkumpul sebelum membangunkan Node (detik) |
 | `batasRam` | `256` | Node diganti yang baru kalau RAM-nya melewati ini (MB) |
-| `batasDisk` | `500` | Batas simpanan (MB). Yang paling lama tidak dibuka dibuang dulu |
+| `batasDisk` | `500` | Batas simpanan (MB). Yang paling lama tidak dibuka dibuang dulu. Salinan dari build sebelumnya boleh menambah separuhnya lagi, paling lama 30 hari |
+| `gambar` | `true` | Gambar dikecilkan di Rust. `false` berarti semuanya lewat Node |
 | `serentak`, `serentakBot` | `6`, `2` | Permintaan ke Node yang boleh jalan bersamaan |
 | `segarBot` | `3600` | Mesin pencari baru memicu penyusunan ulang kalau salinannya lebih tua dari ini (detik) |
 | `jatahBot` | `0` | Halaman baru per menit untuk semua perayap. Selebihnya menunggu giliran atau dijawab 429. `0` berarti tanpa batas |
@@ -119,7 +131,7 @@ Dengan `pantau`, halaman yang lewat umurnya tidak langsung disusun ulang. Alamat
 - `SIGHUP`: semua simpanan dianggap basi dan disusun ulang saat diminta lagi.
 - `SIGUSR1`: menulis ringkasan angka ke log. Ringkasan yang sama ditulis sendiri tiap jam.
 
-Tajuk `x-dari` di jawaban menyebut asalnya: `berkas`, `alih` (redirect garis miring), `simpanan`, `simpanan-basi`, `simpanan-darurat`, `node`, atau `asal` (server lain).
+Tajuk `x-dari` di jawaban menyebut asalnya: `berkas`, `alih` (redirect garis miring), `simpanan`, `simpanan-basi`, `simpanan-lama` (dari build sebelumnya, untuk perayap), `simpanan-darurat`, `gambar` (baru dikecilkan), `node`, atau `asal` (server lain).
 
 ## Yang belum didukung
 

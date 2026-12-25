@@ -45,7 +45,7 @@ jobs:
           node-version: 24
 
       - name: Siapkan Rust
-        # musl-tools dibutuhkan bagian C dari pustaka ring.
+        # musl-tools dibutuhkan bagian C: ring, libwebp, dan mozjpeg.
         run: |
           if ! command -v rustup >/dev/null; then
             curl -fsSL --proto '=https' https://sh.rustup.rs | sh -s -- -y --profile minimal

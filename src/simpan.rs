@@ -8,6 +8,8 @@ use tokio::{sync::Semaphore, task::{spawn_blocking, spawn_local}};
 
 const TUNDA_TULIS: u32 = 900;
 const JAM: u32 = 3600;
+/// Umur terpanjang jawaban dari build sebelumnya.
+const SEBULAN: u32 = 30 * 24 * JAM;
 const BATAS_PANAS: usize = 6 << 20;
 const TANDA: &[u8; 4] = b"AZN1";
 
@@ -42,6 +44,9 @@ pub struct Temu { pub isi: Rc<Isi>, pub waktu: u32, pub usang: bool, pub hangus:
 
 pub struct Simpanan {
     dir: PathBuf,
+    /// Jawaban dari build-build sebelumnya, dan apakah isinya sudah siap dipakai.
+    lama: PathBuf,
+    ada_lama: Cell<bool>,
     batas: u64,
     indeks: RefCell<HashMap<u128, Catatan>>,
     panas: RefCell<HashMap<u128, (String, Rc<Isi>)>>,
@@ -114,23 +119,21 @@ fn tulis(p: &Path, kepala: &[u8], badan: &[u8]) -> io::Result<()> {
 
 impl Simpanan {
     /// `akar/<build>`: build baru memakai folder baru karena halaman lama merujuk ke berkas JS yang sudah tidak ada.
+    /// Yang lama dikumpulkan di `akar/lama`: fotonya masih berlaku, dan halamannya masih cukup untuk perayap.
     pub fn buka(akar: &Path, build: &str, batas: u64) -> io::Result<Rc<Simpanan>> {
         let nama = format!("{:032x}", crate::kunci::sidik(build.as_bytes()))[..12].to_owned();
         let dir = akar.join(&nama);
         fs::create_dir_all(&dir)?;
-        let tanda: Vec<u32> = fs::read_to_string(dir.join("tanda")).unwrap_or_default().split(' ').filter_map(|n| n.parse().ok()).collect();
-        let tanda = |i: usize| Cell::new(tanda.get(i).copied().unwrap_or(0));
-        let s = Rc::new(Simpanan { dir: dir.clone(), batas, indeks: Default::default(), panas: Default::default(), besar_panas: Cell::new(0), total: Cell::new(0), lengkap: Cell::new(false), penulis: Semaphore::new(1), usang_sampai: tanda(0), hangus_sampai: tanda(1), keluh: Cell::new(0), ditulis: Cell::new(0) });
+        let [usang, hangus] = baca_tanda(&dir).map(Cell::new);
+        let s = Rc::new(Simpanan { dir: dir.clone(), lama: akar.join("lama"), ada_lama: Cell::new(false), batas, indeks: Default::default(), panas: Default::default(), besar_panas: Cell::new(0), total: Cell::new(0), lengkap: Cell::new(false), penulis: Semaphore::new(1), usang_sampai: usang, hangus_sampai: hangus, keluh: Cell::new(0), ditulis: Cell::new(0) });
         let (t, akar) = (s.clone(), akar.to_owned());
         spawn_local(async move {
             let isi = spawn_blocking(move || {
-                for e in fs::read_dir(&akar).into_iter().flatten().flatten() {
-                    // hanya folder simpanan build lama, yang namanya 12 huruf heksadesimal
-                    let n = e.file_name().to_string_lossy().into_owned();
-                    if n != nama && n.len() == 12 && n.bytes().all(|c| c.is_ascii_hexdigit()) { let _ = fs::remove_dir_all(e.path()); }
-                }
-                pindai(&dir)
-            }).await.unwrap_or_default();
+                (kumpulkan_lama(&akar, &nama, batas / 2), pindai(&dir))
+            }).await;
+            let (hangus, isi) = isi.unwrap_or_default();
+            if hangus > t.hangus_sampai.get() { t.hangus_sampai.set(hangus); t.catat_tanda(); }
+            t.ada_lama.set(t.lama.is_dir());
             for (k, ukuran, waktu) in isi {
                 t.indeks.borrow_mut().entry(k).or_insert_with(|| { t.total.set(t.total.get() + ukuran as u64); Catatan { waktu, pakai: waktu, tulis: waktu, ukuran, ..Default::default() } });
             }
@@ -158,6 +161,22 @@ impl Simpanan {
                 None => { self.lupakan(k.sidik); None }
             },
         }
+    }
+    /// Halaman dari build sebelumnya. Susunannya bisa sudah berubah, jadi hanya untuk perayap.
+    pub async fn halaman_lama(&self, k: &Kunci) -> Option<Rc<Isi>> {
+        if !self.ada_lama.get() { return None; }
+        let (p, teks) = (letak(&self.lama, k.sidik), k.teks.clone());
+        let i = spawn_blocking(move || baca(&p, &teks)).await.ok().flatten()?;
+        (i.status == 200 && !i.ragu() && i.waktu > self.hangus_sampai.get().max(kini().saturating_sub(SEBULAN))).then(|| Rc::new(i))
+    }
+    /// Gambar tidak bergantung pada build, jadi cukup dipindah ke simpanan yang sekarang. true kalau ada.
+    pub async fn wariskan(&self, k: &Kunci) -> bool {
+        if !self.ada_lama.get() || self.lengkap.get() && self.indeks.borrow().contains_key(&k.sidik) { return false; }
+        let (dari, ke) = (letak(&self.lama, k.sidik), letak(&self.dir, k.sidik));
+        let pindah = spawn_blocking(move || -> io::Result<u32> { let n = fs::metadata(&dari)?.len() as u32; if let Some(d) = ke.parent() { fs::create_dir_all(d)?; } fs::rename(&dari, &ke)?; Ok(n) }).await;
+        let Ok(Ok(ukuran)) = pindah else { return false };
+        self.indeks.borrow_mut().entry(k.sidik).or_insert_with(|| { self.total.set(self.total.get() + ukuran as u64); Catatan { ukuran, tulis: 1, ..Default::default() } });
+        true
     }
     fn temu(&self, s: u128, isi: Rc<Isi>) -> Temu {
         let mut x = self.indeks.borrow_mut();
@@ -271,6 +290,39 @@ impl Simpanan {
     }
 }
 
+/// Memindahkan simpanan build lain ke folder `lama`, lalu membuang yang terlalu tua dan yang melebihi `batas`.
+/// Hasilnya tanda hangus terakhir di sana, supaya yang sudah hangus tidak hidup lagi.
+fn kumpulkan_lama(akar: &Path, nama: &str, batas: u64) -> u32 {
+    let (lama, mut ada, mut hangus) = (akar.join("lama"), false, 0);
+    for e in fs::read_dir(akar).into_iter().flatten().flatten() {
+        // hanya folder simpanan build lama, yang namanya 12 huruf heksadesimal
+        let n = e.file_name().to_string_lossy().into_owned();
+        if n == nama || n.len() != 12 || !n.bytes().all(|c| c.is_ascii_hexdigit()) { continue; }
+        hangus = hangus.max(baca_tanda(&e.path())[1]);
+        for a in fs::read_dir(e.path()).into_iter().flatten().flatten().filter(|a| a.file_name().len() == 2) {
+            let ke = lama.join(a.file_name());
+            if fs::create_dir_all(&ke).is_err() { break; }
+            for b in fs::read_dir(a.path()).into_iter().flatten().flatten() { let _ = fs::rename(b.path(), ke.join(b.file_name())); }
+        }
+        let _ = fs::remove_dir_all(e.path());
+        ada = true;
+    }
+    if !ada { return 0; }
+    let (mut isi, mut total) = (pindai(&lama), 0);
+    isi.sort_unstable_by_key(|x| std::cmp::Reverse(x.2));
+    for (k, ukuran, waktu) in isi {
+        total += ukuran as u64;
+        if total > batas || kini().saturating_sub(waktu) > SEBULAN { let _ = fs::remove_file(letak(&lama, k)); }
+    }
+    hangus
+}
+/// Isi berkas `tanda`: batas usang dan batas hangus.
+fn baca_tanda(dir: &Path) -> [u32; 2] {
+    let t = fs::read_to_string(dir.join("tanda")).unwrap_or_default();
+    let mut n = t.split(' ').map(|n| n.parse().unwrap_or(0));
+    [n.next().unwrap_or(0), n.next().unwrap_or(0)]
+}
+
 fn pindai(dir: &Path) -> Vec<(u128, u32, u32)> {
     let mut h = vec![];
     for a in fs::read_dir(dir).into_iter().flatten().flatten() {
@@ -354,8 +406,32 @@ mod uji {
             let s = Simpanan::buka(&d, "build-2", 1 << 20).unwrap();
             sampai(|| s.lengkap.get()).await;
             assert!(s.ambil(&k("/a/")).await.is_none(), "build baru mulai dari kosong");
-            assert_eq!(fs::read_dir(&d).unwrap().count(), 1, "folder build lama dibuang");
+            assert!(s.halaman_lama(&k("/a/")).await.is_none(), "yang sudah hangus tidak hidup lagi");
+            assert_eq!(fs::read_dir(&d).unwrap().filter(|e| e.as_ref().unwrap().file_name() != "lama").count(), 1, "folder build lama dibuang");
         });
+        let _ = fs::remove_dir_all(&d);
+    }
+    #[test]
+    fn build_baru_memakai_yang_masih_berlaku() {
+        let (d, g) = (folder("lama"), Kunci::baru("/_next/image/", Some("url=a"), &Ragam::Gambar("image/webp".into()), ""));
+        for (n, build) in ["b1", "b2", "b3"].into_iter().enumerate() {
+            jalankan(async {
+                let s = Simpanan::buka(&d, build, 1 << 20).unwrap();
+                sampai(|| s.lengkap.get()).await;
+                let umum = k("/a/");
+                match n {
+                    0 => { s.taruh(&umum, contoh("artikel", kini())); s.taruh(&k("/tua/"), contoh("tua", kini() - SEBULAN - 9)); s.taruh(&g, contoh("foto", kini())); }
+                    // folder yang belum sempat terisi tidak menghapus warisan dari build sebelumnya
+                    1 => { assert!(s.ambil(&umum).await.is_none() && s.ambil(&g).await.is_none()); s.taruh(&k("/b/"), contoh("lain", kini())); }
+                    _ => {
+                        for (j, isi) in [("/a/", Some("artikel")), ("/b/", Some("lain")), ("/tua/", None), ("/c/", None)] { assert_eq!(s.halaman_lama(&k(j)).await.map(|i| i.badan.clone()), isi.map(Bytes::from), "{j}"); }
+                        assert!(s.wariskan(&g).await && !s.wariskan(&g).await && !s.wariskan(&k("/c/")).await);
+                        assert_eq!((s.ambil(&g).await.unwrap().isi.badan.clone(), s.jumlah().0), (Bytes::from("foto"), 1));
+                    }
+                }
+                sampai(|| s.panas.borrow().is_empty()).await;
+            });
+        }
         let _ = fs::remove_dir_all(&d);
     }
     #[test]

@@ -2,8 +2,8 @@
 use crate::{atur::Asal, badan::Badan};
 use hyper::{Request, Response, body::Incoming, client::conn::http1::{self, SendRequest}};
 use hyper_util::rt::TokioIo;
-use std::{cell::RefCell, collections::HashMap, rc::Rc, sync::Arc, time::{Duration, Instant}};
-use tokio::{io::{AsyncRead, AsyncWrite}, net::TcpStream, task::spawn_local, time::timeout};
+use std::{cell::RefCell, collections::HashMap, net::{IpAddr, Ipv6Addr}, rc::Rc, sync::Arc, time::{Duration, Instant}};
+use tokio::{io::{AsyncRead, AsyncWrite}, net::{TcpStream, lookup_host}, task::spawn_local, time::timeout};
 use tokio_rustls::{TlsConnector, rustls::{ClientConfig, RootCertStore, pki_types::ServerName}};
 
 type Kolam = Rc<RefCell<HashMap<String, Vec<(SendRequest<Badan>, Instant)>>>>;
@@ -30,7 +30,7 @@ impl Drop for Kembali {
 
 impl Terus {
     pub async fn minta(&self, asal: &Asal, mut p: Request<Badan>) -> Result<Response<Badan>, String> {
-        let nama = format!("{}{}", asal.host(), if asal.tls { "s" } else { "" });
+        let nama = format!("{}{}{}", asal.host(), if asal.tls { "s" } else { "" }, if asal.umum { "u" } else { "" });
         let jawab = |j: Response<Incoming>, kirim| { let jaga = Kembali { kirim: Some(kirim), nama: nama.clone(), kolam: self.kolam.clone() }; j.map(|sisa| Badan::Alir { awal: None, sisa, jaga: Some(Box::new(jaga)) }) };
         loop {
             let ada = self.kolam.borrow_mut().get_mut(&nama).and_then(Vec::pop);
@@ -47,7 +47,11 @@ impl Terus {
         Ok(jawab(j, k))
     }
     async fn sambung(&self, asal: &Asal) -> Result<SendRequest<Badan>, String> {
-        let s = TcpStream::connect((asal.nama.as_str(), asal.port)).await.map_err(|e| format!("{}: {e}", asal.nama))?;
+        let salah = |e: std::io::Error| format!("{}: {e}", asal.nama);
+        let alamat: Vec<_> = lookup_host((asal.nama.as_str(), asal.port)).await.map_err(salah)?.collect();
+        // alamat dari pengunjung tidak boleh dipakai untuk mengintip jaringan di balik server ini
+        if asal.umum && alamat.iter().any(|a| !umum(a.ip())) { return Err(format!("{} menunjuk ke jaringan dalam", asal.nama)); }
+        let s = TcpStream::connect(&alamat[..]).await.map_err(salah)?;
         let _ = s.set_nodelay(true);
         if !asal.tls { return jabat(s).await; }
         let tls = self.tls.borrow_mut().get_or_insert_with(|| {
@@ -59,8 +63,34 @@ impl Terus {
         jabat(tls.connect(ServerName::try_from(asal.nama.clone()).map_err(|e| e.to_string())?, s).await.map_err(|e| format!("TLS {}: {e}", asal.nama))?).await
     }
 }
+/// Alamat IP yang memang berada di internet, bukan jaringan dalam atau rentang khusus.
+fn umum(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(a) => {
+            let [x, y, z, _] = a.octets();
+            !(x == 0 || x >= 224 || a.is_private() || a.is_loopback() || a.is_link_local() || a.is_documentation() || x == 100 && y & 0xc0 == 64 || x == 192 && y == 0 && z == 0 || x == 192 && y == 88 && z == 99 || x == 198 && y & 0xfe == 18)
+        }
+        IpAddr::V6(a) => match a.to_ipv4_mapped() {
+            Some(b) => umum(IpAddr::V4(b)),
+            None => umum6(a),
+        },
+    }
+}
+/// Hanya 2000::/3, tanpa Teredo dan sejenisnya, 6to4, dan rentang dokumentasi.
+fn umum6(a: Ipv6Addr) -> bool { let s = a.segments(); s[0] & 0xe000 == 0x2000 && !(s[0] == 0x2001 && (s[1] < 0x200 || s[1] == 0xdb8)) && s[0] != 0x2002 && !(s[0] == 0x3fff && s[1] < 0x1000) }
+
 async fn jabat(s: impl AsyncRead + AsyncWrite + Unpin + 'static) -> Result<SendRequest<Badan>, String> {
     let (k, sambungan) = http1::Builder::new().max_buf_size(65536).handshake(TokioIo::new(s)).await.map_err(|e| e.to_string())?;
     spawn_local(async move { let _ = sambungan.await; });
     Ok(k)
+}
+
+#[cfg(test)]
+mod uji {
+    use super::*;
+    #[test]
+    fn jaringan_dalam() {
+        for a in ["8.8.8.8", "172.32.0.1", "100.128.0.1", "2606:4700::1", "2a00:1450::1", "::ffff:8.8.8.8"] { assert!(umum(a.parse().unwrap()), "{a}"); }
+        for a in ["127.0.0.1", "10.0.0.1", "192.168.1.1", "172.16.0.1", "169.254.169.254", "100.64.0.1", "0.0.0.0", "224.0.0.1", "255.255.255.255", "192.0.2.1", "198.18.0.1", "::1", "::", "fe80::1", "fd00::1", "ff02::1", "::ffff:127.0.0.1", "64:ff9b::7f00:1", "2002:7f00:1::", "2001::1", "2001:db8::1"] { assert!(!umum(a.parse().unwrap()), "{a}"); }
+    }
 }

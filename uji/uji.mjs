@@ -6,7 +6,7 @@ import { spawn } from 'node:child_process';
 import { mkdtempSync, mkdirSync, writeFileSync, copyFileSync, rmSync, readdirSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { gunzipSync } from 'node:zlib';
+import { crc32, deflateSync, gunzipSync } from 'node:zlib';
 import { createHash } from 'node:crypto';
 import assert from 'node:assert/strict';
 
@@ -15,6 +15,15 @@ const REDIRECT = [{ source: '/:file((?!\\.well-known(?:/.*)?)(?:[^/]+/)*[^/]+\\.
 const JS = 'console.log("halo dunia");\n'.repeat(200), GAMBAR = Buffer.alloc(300000, 7);
 const nomor = (r) => +r.teks.match(/<p>\w+ (\d+)/)?.[1];
 const penanda = (...x) => createHash('sha256').update(x.join(',')).digest().subarray(0, 12).toString('base64url');
+/** PNG berwarna berukuran l x t. */
+const png = (l, t) => {
+  const potong = (n, b) => { const k = Buffer.alloc(12 + b.length); k.writeUInt32BE(b.length); k.write(n, 4); b.copy(k, 8); k.writeUInt32BE(crc32(k.subarray(4, 8 + b.length)), 8 + b.length); return k; };
+  const h = Buffer.alloc(13); h.writeUInt32BE(l); h.writeUInt32BE(t, 4); h.set([8, 2], 8); const b = Buffer.alloc((l * 3 + 1) * t);
+  for (let y = 0; y < t; y++) for (let x = 0; x < l; x++) b.set([x * 255 / l, y * 255 / t, (x ^ y) & 255], y * (l * 3 + 1) + 1 + x * 3);
+  return Buffer.concat([Buffer.from('89504e470d0a1a0a', 'hex'), potong('IHDR', h), potong('IDAT', deflateSync(b)), potong('IEND', Buffer.alloc(0))]);
+};
+/** Ukuran WebP lossy tanpa kepala tambahan. */
+const ukuranWebp = (b) => { assert.equal(b.toString('latin1', 0, 4) + b.toString('latin1', 8, 16), 'RIFFWEBPVP8 '); return [b.readUInt16LE(26) & 0x3fff, b.readUInt16LE(28) & 0x3fff]; };
 let port = +process.env.PORT_UJI || 20000 + (process.pid % 2000) * 10, lulus = 0, gagal = 0;
 // Port milik program lain di komputer ini dilewati. Dicoba di dua alamat, karena Windows mengizinkan keduanya dipakai bersamaan.
 const bebas = async (p) => { for (const host of ['127.0.0.1', '0.0.0.0']) if (!(await new Promise((r) => { const s = net.createServer().on('error', () => r(false)).listen(p, host, () => s.close(() => r(true))); }))) return false; return true; };
@@ -171,6 +180,48 @@ const semua = [
     asal.close(); asal.closeAllConnections();
     await uji('server asal mati dijawab 502', async () => assert.equal((await minta('/api/x')).status, 502));
   }),
+  ...[true, false].map((dalam) => kelompok(dalam ? 'foto' : 'foto dari jaringan dalam', { jatahBot: dalam ? 1 : 0 }, async (a, uji) => {
+    const S = a.PORT + 500, FOTO = png(900, 450), minta = {}, dasar = { path: '/_next/image/', formats: ['image/webp'], deviceSizes: [640, 1600], imageSizes: [128], qualities: [75], minimumCacheTTL: 5000, contentDispositionType: 'attachment', contentSecurityPolicy: "script-src 'none'", dangerouslyAllowLocalIP: dalam };
+    a.tulis('.next/required-server-files.json', { config: { trailingSlash: true, basePath: '', i18n: null, experimental: {}, images: { ...dasar, remotePatterns: [{ protocol: 'http', hostname: 'localhost', port: String(S), pathname: '/ember/**' }] } } });
+    const s3 = http.createServer((q, r) => {
+      minta[q.url] = (minta[q.url] || 0) + 1; const kirim = (st, t, b) => { r.writeHead(st, t); r.end(b); };
+      if (q.url.startsWith('/ember/foto')) return q.headers['if-none-match'] === '"asli"' ? kirim(304, { ETag: '"asli"' }) : kirim(200, { 'Content-Type': 'image/png', 'Content-Length': FOTO.length, ETag: '"asli"', 'Set-Cookie': 'a=1', 'Cache-Control': 'max-age=9000' }, FOTO);
+      if (q.url === '/ember/rusak.png') return kirim(200, { 'Content-Type': 'image/png' }, FOTO.subarray(0, 900));
+      if (q.url === '/ember/halaman.png') return kirim(200, { 'Content-Type': 'text/html' }, '<script>jahat()</script>');
+      if (q.url === '/ember/pindah.png') return kirim(302, { Location: '/ember/foto1.png' });
+      if (q.url === '/ember/goyah.png') return kirim(503, {}, 'sebentar');
+      kirim(404, { 'Content-Type': 'application/xml' }, '<Error>rahasia</Error>');
+    });
+    await new Promise((r) => s3.listen(S, r)); await a.nyala();
+    const u = (f, w = 640) => `/_next/image/?url=${encodeURIComponent(`http://localhost:${S}/ember/${f}`)}&w=${w}&q=75`, webp = { accept: 'image/avif,image/webp,*/*' }, bot = { 'user-agent': 'AhrefsBot/7.0', accept: '*/*' }, ambil = (f, tajuk, w) => a.minta(u(f, w), { tajuk });
+    if (!dalam) await uji('alamat yang menunjuk ke jaringan dalam ditolak', async () => { assert.equal((await ambil('foto1.png', webp)).status, 503); assert.deepEqual(minta, {}); assert.match(a.log, /jaringan dalam/); });
+    else await Promise.all([
+      uji('foto dikecilkan tanpa Node, disimpan, dan tajuknya sama dengan Next', async () => {
+        const [r, k] = await Promise.all([ambil('foto1.png', webp), ambil('foto1.png', webp)]); assert.deepEqual([r.status, k.status, minta['/ember/foto1.png']], [200, 200, 1], 'yang bersamaan dikerjakan sekali');
+        assert.deepEqual(ukuranWebp(r.mentah), [640, 320]); assert.ok(r.mentah.length > 500 && r.mentah.length < 60000, String(r.mentah.length));
+        const t = Object.fromEntries(['content-type', 'cache-control', 'vary', 'content-disposition', 'content-security-policy', 'content-encoding', 'set-cookie', 'x-dari'].map((n) => [n, r.t[n]]));
+        assert.deepEqual(t, { 'content-type': 'image/webp', 'cache-control': 'public, max-age=9000, must-revalidate', vary: 'Accept', 'content-disposition': 'attachment; filename="foto1.webp"', 'content-security-policy': "script-src 'none'", 'content-encoding': undefined, 'set-cookie': undefined, 'x-dari': 'gambar' });
+        const b = await ambil('foto1.png', webp); assert.equal(b.t['x-dari'], 'simpanan'); assert.ok(b.mentah.equals(r.mentah)); assert.equal((await ambil('foto1.png', { ...webp, 'if-none-match': r.t.etag })).status, 304);
+        assert.deepEqual(ukuranWebp((await ambil('foto1.png', webp, 1600)).mentah), [900, 450], 'tidak pernah diperbesar');
+      }),
+      uji('bot diberi foto asli tanpa diolah, atau salinan yang sudah ada', async () => {
+        for (let i = 0; i < 3; i++) { const r = await ambil('foto2.png', bot); assert.deepEqual([r.status, r.t['content-type'], r.t['x-dari'], r.t['x-content-type-options'], r.t['set-cookie'], r.t['cache-control']], [200, 'image/png', 'asal', 'nosniff', undefined, 'public, max-age=9000, must-revalidate']); assert.ok(r.mentah.equals(FOTO)); }
+        const s = await ambil('foto2.png', { ...bot, 'if-none-match': '"asli"' }); assert.deepEqual([s.status, s.mentah.length], [304, 0]); assert.equal((await a.minta(u('foto2.png'), { cara: 'HEAD', tajuk: bot })).t['content-length'], String(FOTO.length));
+        await ambil('foto2.png', webp); const b = await ambil('foto2.png', bot); assert.deepEqual([b.t['x-dari'], b.t['content-type']], ['simpanan', 'image/webp']);
+      }),
+      uji('foto yang hilang dan yang rusak dijawab seperti Next', async () => {
+        for (const t of [webp, bot]) { const r = await ambil('hilang.png', t); assert.deepEqual([r.status, r.teks], [404, '"url" parameter is valid but upstream response is invalid']); }
+        const r = await ambil('rusak.png', webp); assert.deepEqual([r.status, r.t['content-type'], r.t['cache-control'], r.mentah.length], [200, 'image/png', 'public, max-age=5000, must-revalidate', 900]);
+        assert.equal((await ambil('goyah.png', webp)).status, 503);
+      }),
+    ]);
+    if (dalam) await uji('yang tidak biasa tetap dikerjakan Node', async () => {
+      assert.equal(a.nyalaan(), 0, 'sejauh ini Node belum pernah menyala'); const n = () => a.kali('/_next/image/');
+      let sudah = 0; for (const [j, t] of [[u('pindah.png'), webp], [u('halaman.png'), webp], [u('foto1.png', 641), webp], [u('../rahasia.png'), webp], ['/_next/image/?url=%2Flogo.png&w=640&q=75', webp], [u('foto3.png'), { accept: 'image/png' }]]) { await a.minta(j, { tajuk: t }); assert.equal(await n(), ++sudah, j); }
+      assert.equal(minta['/rahasia.png'] ?? minta['/ember/../rahasia.png'], undefined);
+    });
+    s3.close(); s3.closeAllConnections();
+  })),
   kelompok('basi', {}, async (a, uji) => {
     const { minta, kali } = a; await a.nyala();
     await Promise.all([
@@ -184,6 +235,12 @@ const semua = [
         const r = await minta('/rusak/'); assert.equal(r.status, 200); assert.match(r.teks, /masih bagus/); assert.equal((await minta('/dihapus/')).status, 404);
       }),
     ]);
+    await uji('build baru: foto dan salinan untuk perayap tidak disusun lagi', async () => {
+      const w = { accept: 'image/webp,*/*' }, g = '/_next/image/?url=%2Fwaris&w=640&q=75', f = (await minta(g, { tajuk: w })).mentah, x = nomor(await minta('/lama9/')); await tunggu(400); await a.padam();
+      a.tulis('.next/BUILD_ID', 'uji2'); await a.nyala(); await tunggu(600); const ahrefs = { 'user-agent': 'AhrefsBot/7.0' };
+      const r = await minta('/lama9/', { tajuk: ahrefs }); assert.deepEqual([nomor(r), r.t['x-dari']], [x, 'simpanan-lama']); const b = await minta(g, { tajuk: w }); assert.equal(b.t['x-dari'], 'simpanan'); assert.ok(b.mentah.equals(f)); assert.equal(a.nyalaan(), 0);
+      assert.equal((await minta('/lama9/')).t['x-dari'], 'node', 'pembaca mendapat susunan baru'); assert.equal((await minta('/lama9/', { tajuk: ahrefs })).t['x-dari'], 'simpanan');
+    });
     if (LINUX) await uji('SIGHUP membuat semua simpanan disusun ulang', async () => { await minta('/lama3/'); await tunggu(1100); a.proses.kill('SIGHUP'); await tunggu(100); const r = await minta('/lama3/'); assert.equal(r.t['x-nextjs-cache'], 'STALE'); await tunggu(300); assert.equal(nomor(await minta('/lama3/')), 2); });
     if (LINUX) await uji('revalidateTag di aplikasi langsung terlihat', async () => { await minta('/lama4/'); await tunggu(1100); a.proses.kill('SIGUSR2'); await tunggu(100); const r = await minta('/lama4/'); assert.equal(nomor(r), 2); assert.equal(r.t['x-dari'], 'node'); });
     if (LINUX) await uji('perubahan dari revalidateTag tidak lupa setelah dinyalakan ulang', async () => { await minta('/lama7/'); await tunggu(1100); a.proses.kill('SIGUSR2'); /* umur dihitung per detik, jadi tunggu detik berikutnya */ await tunggu(1100); await a.padam(); await a.nyala(); assert.equal((await minta('/lama7/')).t['x-dari'], 'node'); assert.equal((await minta('/lama7/')).t['x-dari'], 'simpanan'); });

@@ -76,6 +76,9 @@ fn base64url(b: &[u8]) -> String {
     s
 }
 
+/// Peminta yang tidak pilih-pilih jenis isi: `*/*`, atau tidak menyebut apa pun.
+pub fn terima_semua(t: &HeaderMap) -> bool { t.get(ACCEPT).is_none_or(|v| v.to_str().is_ok_and(|a| a.is_empty() || a.split(',').any(|x| x.trim() == "*/*"))) }
+
 /// Ragam dari tajuk permintaan. `format` adalah daftar format gambar di next.config.
 pub fn ragam(t: &HeaderMap, gambar: bool, format: &[String]) -> Ragam {
     if gambar {

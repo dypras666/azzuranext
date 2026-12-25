@@ -1,6 +1,6 @@
 #!/bin/sh
 # Membangun biner arm64 dan menjalankan semua uji. Letak alat yang khas di satu komputer boleh diisi di lokal/alat.sh.
-# Yang dibutuhkan: Rust dengan sasaran aarch64-unknown-linux-musl, clang yang bisa membidik aarch64 (untuk ring), dan Node.
+# Yang dibutuhkan: Rust dengan sasaran aarch64-unknown-linux-musl, kompilator C untuk arm64 (ring, libwebp, mozjpeg), dan Node.
 cd "$(dirname "$0")" || exit 1
 [ -f lokal/alat.sh ] && . lokal/alat.sh
 T=${CARGO_TARGET_DIR:-target} B=aarch64-unknown-linux-musl
