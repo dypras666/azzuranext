@@ -2,6 +2,7 @@
 //! serta urutan `<link rel="preload">`, jadi byte-nya hampir selalu berbeda walau yang dilihat pembaca tetap sama.
 use memchr::{memchr, memchr2, memmem};
 use ring::digest::{Context, SHA256};
+use std::collections::HashMap;
 
 const AWAL: u64 = 0xcbf2_9ce4_8422_2325;
 /// Sidik cepat untuk potongan kecil, delapan byte sekali jalan. Yang tampak di halaman tetap memakai SHA-256.
@@ -11,8 +12,9 @@ fn cacah(b: &[u8]) -> u64 {
     akhir[..sisa.len()].copy_from_slice(sisa);
     aduk(utuh.iter().fold(AWAL ^ b.len() as u64, |n, x| aduk(n, u64::from_le_bytes(*x))), u64::from_le_bytes(akhir))
 }
+/// `n` diputar dulu supaya tidak bisa ditukar dengan `x`: kalau bisa, [1,[2]] dan [2,[1]] jadi sama.
 fn aduk(n: u64, x: u64) -> u64 {
-    let k = (n ^ x) as u128 * 0x9e37_79b9_7f4a_7c15;
+    let k = (n.rotate_left(23) ^ x) as u128 * 0x9e37_79b9_7f4a_7c15;
     (k as u64 ^ (k >> 64) as u64).rotate_left(29)
 }
 
@@ -74,7 +76,7 @@ fn teks_json(b: &[u8], h: &mut Vec<u8>) -> Option<usize> {
 
 /// Isi RSC sebagai pohon nilai. Rujukan antarbaris dibaca sebagai nilai yang ditunjuknya, karena nilai yang sama bisa ditulis React langsung di tempatnya,
 /// di baris sendiri, atau sebagai rujukan ke tempat lain, tergantung data mana yang datang lebih dulu.
-struct Pohon<'a> { b: &'a [u8], isi: Vec<Isi>, sidik: Vec<u64>, anak: Vec<u32>, baris: Vec<(u32, u32)> }
+struct Pohon<'a> { b: &'a [u8], isi: Vec<Isi>, sidik: Vec<u64>, anak: Vec<u32>, baris: Vec<(u32, u32)>, kunci: HashMap<(u32, u64), u32> }
 /// Pasangan angkanya letak: untuk wadah di `anak`, untuk jalur rujukan di `b`.
 #[derive(Clone, Copy)]
 enum Isi { Teks, Larik(u32, u32), Objek(u32, u32), Rujuk(u32, (u32, u32)), Ke(u32) }
@@ -85,12 +87,12 @@ const SEDANG: u64 = 1;
 const DALAM: u32 = 200;
 
 fn baris(b: &[u8]) -> u64 {
-    let (mut h, mut p) = (Pohon { b, isi: Vec::with_capacity(b.len() / 12), sidik: Vec::with_capacity(b.len() / 12), anak: Vec::with_capacity(b.len() / 12), baris: vec![] }, 0);
+    let (mut h, mut p) = (Pohon { b, isi: Vec::with_capacity(b.len() / 12), sidik: Vec::with_capacity(b.len() / 12), anak: Vec::with_capacity(b.len() / 12), baris: vec![], kunci: HashMap::new() }, 0);
     while let Some(i) = memchr(b':', &b[p..]).map(|i| p + i + 1) {
         // petunjuk pramuat tidak bernomor
         let nomor = nomor(&b[p..i - 1]).unwrap_or(u32::MAX);
         let n;
-        (n, p) = if let Some((a, z)) = teks_mentah(b, i) { (h.tambah(Isi::Teks, cacah(&b[a..z])), z) } else {
+        (n, p) = if let Some((a, z)) = teks_mentah(b, i) { (h.tambah(Isi::Teks, aduk(cacah(&b[a..z]), b[i] as u64)), z) } else {
             let z = memchr(b'\n', &b[i..]).map_or(b.len(), |k| i + k);
             (h.baca(i, z), (z + 1).min(b.len()))
         };
@@ -143,7 +145,9 @@ impl Pohon<'_> {
                 _ => { i += 1; continue; }
             };
             let t = &b[awal..i];
-            let n = if let Some((nomor, p)) = rujukan(t) { self.tambah(Isi::Rujuk(nomor, ((awal + p) as u32, i as u32 - 1)), BELUM) }
+            // kunci objek ditulis apa adanya, jadi "$100" di sana bukan rujukan
+            let kunci = matches!(lapis.last(), Some((true, n)) if (anak.len() - n) % 2 == 0);
+            let n = if !kunci && let Some((nomor, p)) = rujukan(t) { self.tambah(Isi::Rujuk(nomor, ((awal + p) as u32, i as u32 - 1)), BELUM) }
                 // halaman dinamis: kunci React acak per permintaan (21 huruf + v atau m), selalu tepat sesudah nama komponennya
                 else if acak(t) && let Some((false, n)) = lapis.last() && let [e, k] = anak[*n..] && self.sidik[e as usize] == elemen && matches!(self.isi[k as usize], Isi::Rujuk(..)) { self.tambah(Isi::Teks, AWAL) }
                 else { self.tambah(Isi::Teks, cacah(t)) };
@@ -167,12 +171,19 @@ impl Pohon<'_> {
         for ruas in b[a as usize..z as usize].split(|c| *c == b':').skip(1) {
             n = self.tuju(n, dalam + 1);
             n = match self.isi[n as usize] {
-                Isi::Objek(a, z) => { let kunci = cacah(&[b"\"", ruas, b"\""].concat()); self.anak[a as usize..z as usize].chunks_exact(2).find(|x| self.sidik[x[0] as usize] == kunci)?[1] }
+                Isi::Objek(a, z) => self.di_objek(a, z, cacah(&[b"\"", ruas, b"\""].concat()))?,
                 Isi::Larik(a, z) => *self.anak[a as usize..z as usize].get(match ruas { b"type" => 1, b"key" => 2, b"props" => 3, _ => std::str::from_utf8(ruas).ok()?.parse().ok()? })?,
                 _ => return None,
             };
         }
         Some(n)
+    }
+    /// Isi objek menurut sidik kuncinya. Objek besar dibuatkan daftar sekali saja, karena setiap isinya bisa ditunjuk sendiri-sendiri.
+    fn di_objek(&mut self, a: u32, z: u32, kunci: u64) -> Option<u32> {
+        let mut isi = self.anak[a as usize..z as usize].chunks_exact(2).map(|x| (self.sidik[x[0] as usize], x[1]));
+        if z - a <= 64 { return isi.find(|x| x.0 == kunci).map(|x| x.1); }
+        if self.kunci.insert((a, BELUM), 0).is_none() { for (k, n) in isi { self.kunci.entry((a, k)).or_insert(n); } }
+        self.kunci.get(&(a, kunci)).copied()
     }
     /// Sidik satu nilai beserta semua yang ditunjuknya. Urutan isinya ikut dihitung. Tanpa rekursi, supaya halaman yang bersarang dalam tidak menghabiskan tumpukan.
     fn hitung(&mut self, akar: u32) -> u64 {
@@ -191,7 +202,7 @@ impl Pohon<'_> {
                     continue;
                 }
                 SEDANG => {
-                    let lipat = |awal: u64, a: u32, z: u32| self.anak[a as usize..z as usize].iter().fold(awal, |x, n| aduk(x, self.sidik[*n as usize]));
+                    let lipat = |awal: u64, a: u32, z: u32| self.anak[a as usize..z as usize].iter().fold(awal, |x, n| aduk(x, self.sidik[*n as usize].max(SEDANG + 1)));
                     let x = match self.isi[i] { Isi::Larik(a, z) => lipat(AWAL, a, z), Isi::Objek(a, z) => lipat(!AWAL, a, z), Isi::Ke(t) => self.sidik[t as usize], _ => AWAL };
                     self.sidik[i] = x.max(SEDANG + 1);
                 }
@@ -213,9 +224,9 @@ fn rujukan(t: &[u8]) -> Option<(u32, usize)> {
     Some((nomor(angka)?, 2 + z))
 }
 fn acak(t: &[u8]) -> bool { t.len() == 24 && matches!(t[22], b'v' | b'm') && t[1..22].iter().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_')) }
-/// Letak teks mentah: `T<panjang hex>,<teks>`.
+/// Letak isi baris yang ditulis mentah: `T<panjang hex>,<teks>`, atau huruf lain untuk Blob dan larik angka. Tidak diakhiri baris baru.
 fn teks_mentah(b: &[u8], i: usize) -> Option<(usize, usize)> {
-    if *b.get(i)? != b'T' { return None; }
+    if !b"TAOobUSsLlGgMmV".contains(b.get(i)?) { return None; }
     let k = i + b[i..].iter().take(10).position(|c| *c == b',')?;
     let z = (k + 1).checked_add(nomor(&b[i + 1..k])? as usize)?;
     (z <= b.len()).then_some((k + 1, z))
@@ -245,6 +256,9 @@ mod uji {
         assert_ne!(s("1:[3,1,2]"), s("1:[1,2,3]"), "urutan di dalam larik");
         let tim = |a: &str, b: &str| s(&format!("1:[\"$\",\"$L2\",null,{{\"baris\":[{{\"tim\":\"{a}\"}},{{\"tim\":\"{b}\"}}]}}]"));
         assert_ne!(tim("Lampung", "Metro"), tim("Metro", "Lampung"), "urutan objek yang baru digambar di browser");
+        for (a, b) in [("[1,[2]]", "[2,[1]]"), ("[1,[1]]", "[2,[2]]"), ("[[],{}]", "[{},[]]"), ("[[1],{\"a\":[1]}]", "[{\"a\":[1]},[1]]"), ("{\"$100\":1}", "{\"$250\":1}"), ("{\"$1\":1,\"$2\":1}", "{\"$2\":1,\"$1\":1}")] { assert_ne!(s(&format!("0:{a}")), s(&format!("0:{b}")), "{a}"); }
+        for jenis in ["T", "A", "s", "V"] { assert_ne!(s(&format!("1:{jenis}4,x\0_\x000:\"$1\"\n")), s(&format!("1:{jenis}4,_\0x\x000:\"$1\"\n")), "isi mentah {jenis}"); }
+        assert_eq!(s("1:o3,a\nb0:[\"$1\",2]\n"), s("0:[\"$a\",2]\na:o3,a\nb"));
         assert_eq!(s("1:[\"$\",\"b\",null,{\"children\":[[\"$\",\"i\",\"1\",{}],[\"$\",\"i\",\"2\",{}]]}]"), s("1:[\"$\",\"b\",null,{\"children\":\"$L4\"}]\n4:[\"$L5\",[\"$\",\"i\",\"2\",{}]]\n5:[\"$\",\"i\",\"1\",{}]\n"), "deretan elemen di tempatnya atau di baris sendiri");
         assert_eq!(s("1:[\"$\",\"b\",null,{\"children\":[\"$\",\"i\",null,{\"id\":7}]}]"), s("1:[\"$\",\"b\",null,{\"children\":\"$L4\"}]\n4:[\"$\",\"i\",null,{\"id\":7}]\n"), "elemen di tempatnya atau di baris sendiri");
         for rusak in ["1:]", "1:}}[", "1", "1:T", "1:Tzz,a", "1:Tff,a", "1:\"a", "1:\"\\", "1:\"$", ":", "1:-", "1:Tffffffffffffffff,a", "1:{\"a\"}\n2:\"$1:a:b\"", "1:\"$1\"", "1:\"$2:a\"\n2:\"$1:b\"", "1:[\"$1:0:0\"]", "1:\"$ffffffff\""] { s(rusak); }
@@ -259,6 +273,12 @@ mod uji {
         assert_eq!(s(&atas_dulu), s(&bawah_dulu), "data bersama ditulis di tempat lain");
         assert_ne!(s(&atas_dulu), s(&atas_dulu.replace("\"$2:props:menu\"", "\"$2:props:menu:0\"")));
         assert_eq!(s(&atas_dulu.replace("\"$2:props:menu\"", "\"$2:props:menu:1\"")), s(&atas_dulu.replace("\"$2:props:menu\"", "{\"id\":2}")), "jalur sampai ke isi larik");
+        let harga = |k: &str| s(&format!("0:{{\"daftar\":{{\"$100\":{{\"id\":1}},\"$200\":{{\"id\":2}}}},\"pilih\":\"$0:daftar:{k}\"}}"));
+        assert!(harga("$100") != harga("$200") && harga("$200") == s("0:{\"daftar\":{\"$100\":{\"id\":1},\"$200\":\"$1\"},\"pilih\":\"$1\"}\n1:{\"id\":2}"), "kunci berawalan $");
+        let besar = |n: u32| { let isi: String = (0..100).map(|k| format!("\"b{k}\":{{\"id\":{k}}},")).collect(); s(&format!("0:{{\"menurut\":{{{isi}\"akhir\":0}},\"pilih\":\"$0:menurut:b{n}\"}}")) };
+        assert!(besar(98) != besar(99) && besar(99) != besar(100), "kunci objek besar");
+        // induk dan anak yang saling menunjuk, ditulis dari dua arah
+        assert_eq!(s("0:[\"$L1\",\"$L2\"]\n1:{\"p\":{\"nama\":\"induk\",\"anak\":{\"nama\":\"anak\",\"induk\":\"$1:p\"}}}\n2:{\"x\":\"$1:p:anak\"}\n"), s("0:[\"$L1\",\"$L2\"]\n2:{\"x\":{\"nama\":\"anak\",\"induk\":{\"nama\":\"induk\",\"anak\":\"$2:x\"}}}\n1:{\"p\":\"$2:x:induk\"}\n"), "data berlingkar");
         // yang berubah hanya apa yang ditunjuk
         let populer = |a: u8, b: u8| s(&format!("0:[{{\"baru\":[{{\"id\":1}},{{\"id\":2}}]}},{{\"populer\":[\"$0:0:baru:{a}\",\"$0:0:baru:{b}\"]}}]"));
         assert_ne!(populer(0, 1), populer(1, 0), "urutan data bersama");
@@ -281,13 +301,14 @@ mod uji {
     }
     #[test]
     fn halaman_besar_tetap_ringan() {
-        // bersarang dalam, rujukan berantai, dan ribuan rujukan ke satu larik
+        // bersarang dalam, rujukan berantai, dan ribuan rujukan ke satu larik atau satu objek
         let dalam = format!("0:{}{}", "[".repeat(200_000), "]".repeat(200_000));
         let rantai: String = (0..50_000).map(|n| format!("{n:x}:[\"$L{:x}\"]\n", n + 1)).collect();
         let sambung: String = (0..50_000).map(|n| format!("{n:x}:\"$L{:x}\"\n", n + 1)).collect();
         let isi: String = (0..20_000).map(|n| format!("{{\"id\":{n}}},")).collect();
         let kembar: String = (0..20_000).rev().map(|n| format!("\"$1:{n}\",")).collect();
-        for r in [dalam, rantai, sambung, format!("0:[{kembar}0]\n1:[{isi}0]\n")] {
+        let kamus = [false, true].map(|r| (0..60_000).map(|n| if r { format!("\"$1:b{n}\",") } else { format!("\"b{n}\":{{\"id\":{n}}},") }).collect::<String>());
+        for r in [dalam, rantai, sambung, format!("0:[{kembar}0]\n1:[{isi}0]\n"), format!("0:[{}0]\n1:{{{}\"z\":0}}\n", kamus[1], kamus[0])] {
             let mulai = std::time::Instant::now();
             baris(r.as_bytes());
             assert!(mulai.elapsed().as_secs() < 3, "{} byte butuh {:?}", r.len(), mulai.elapsed());
