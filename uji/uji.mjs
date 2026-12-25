@@ -181,11 +181,12 @@ const semua = [
     await uji('server asal mati dijawab 502', async () => assert.equal((await minta('/api/x')).status, 502));
   }),
   ...[true, false].map((dalam) => kelompok(dalam ? 'foto' : 'foto dari jaringan dalam', { jatahBot: dalam ? 1 : 0 }, async (a, uji) => {
-    const S = a.PORT + 500, FOTO = png(900, 450), minta = {}, dasar = { path: '/_next/image/', formats: ['image/webp'], deviceSizes: [640, 1600], imageSizes: [128], qualities: [75], minimumCacheTTL: 5000, contentDispositionType: 'attachment', contentSecurityPolicy: "script-src 'none'", dangerouslyAllowLocalIP: dalam };
+    const S = a.PORT + 500, FOTO = png(900, 450), KECIL = png(300, 150), minta = {}, dasar = { path: '/_next/image/', formats: ['image/webp'], deviceSizes: [640, 1600], imageSizes: [128], qualities: [75], minimumCacheTTL: 5000, contentDispositionType: 'attachment', contentSecurityPolicy: "script-src 'none'", dangerouslyAllowLocalIP: dalam };
     a.tulis('.next/required-server-files.json', { config: { trailingSlash: true, basePath: '', i18n: null, experimental: {}, images: { ...dasar, remotePatterns: [{ protocol: 'http', hostname: 'localhost', port: String(S), pathname: '/ember/**' }] } } });
     const s3 = http.createServer((q, r) => {
       minta[q.url] = (minta[q.url] || 0) + 1; const kirim = (st, t, b) => { r.writeHead(st, t); r.end(b); };
-      if (q.url.startsWith('/ember/foto')) return q.headers['if-none-match'] === '"asli"' ? kirim(304, { ETag: '"asli"' }) : kirim(200, { 'Content-Type': 'image/png', 'Content-Length': FOTO.length, ETag: '"asli"', 'Set-Cookie': 'a=1', 'Cache-Control': 'max-age=9000' }, FOTO);
+      const f = q.url === '/ember/foto2.png' ? KECIL : FOTO;
+      if (q.url.startsWith('/ember/foto')) return q.headers['if-none-match'] === '"asli"' ? kirim(304, { ETag: '"asli"' }) : kirim(200, { 'Content-Type': 'image/png', 'Content-Length': f.length, ETag: '"asli"', 'Set-Cookie': 'a=1', 'Cache-Control': 'max-age=9000' }, f);
       if (q.url === '/ember/rusak.png') return kirim(200, { 'Content-Type': 'image/png' }, FOTO.subarray(0, 900));
       if (q.url === '/ember/halaman.png') return kirim(200, { 'Content-Type': 'text/html' }, '<script>jahat()</script>');
       if (q.url === '/ember/pindah.png') return kirim(302, { Location: '/ember/foto1.png' });
@@ -205,9 +206,10 @@ const semua = [
         assert.deepEqual(ukuranWebp((await ambil('foto1.png', webp, 1600)).mentah), [900, 450], 'tidak pernah diperbesar');
       }),
       uji('bot diberi foto asli tanpa diolah, atau salinan yang sudah ada', async () => {
-        for (let i = 0; i < 3; i++) { const r = await ambil('foto2.png', bot); assert.deepEqual([r.status, r.t['content-type'], r.t['x-dari'], r.t['x-content-type-options'], r.t['set-cookie'], r.t['cache-control']], [200, 'image/png', 'asal', 'nosniff', undefined, 'public, max-age=9000, must-revalidate']); assert.ok(r.mentah.equals(FOTO)); }
-        const s = await ambil('foto2.png', { ...bot, 'if-none-match': '"asli"' }); assert.deepEqual([s.status, s.mentah.length], [304, 0]); assert.equal((await a.minta(u('foto2.png'), { cara: 'HEAD', tajuk: bot })).t['content-length'], String(FOTO.length));
+        for (let i = 0; i < 3; i++) { const r = await ambil('foto2.png', bot); assert.deepEqual([r.status, r.t['content-type'], r.t['x-dari'], r.t['x-content-type-options'], r.t['set-cookie'], r.t['cache-control']], [200, 'image/png', 'asal', 'nosniff', undefined, 'public, max-age=9000, must-revalidate']); assert.ok(r.mentah.equals(KECIL)); }
+        const s = await ambil('foto2.png', { ...bot, 'if-none-match': '"asli"' }); assert.deepEqual([s.status, s.mentah.length], [304, 0]); assert.equal((await a.minta(u('foto2.png'), { cara: 'HEAD', tajuk: bot })).t['content-length'], String(KECIL.length));
         await ambil('foto2.png', webp); const b = await ambil('foto2.png', bot); assert.deepEqual([b.t['x-dari'], b.t['content-type']], ['simpanan', 'image/webp']);
+        const l = await ambil('foto4.png', bot); assert.deepEqual([l.status, l.t['x-dari'], l.t['content-type']], [200, 'gambar', 'image/webp'], 'foto asli yang besar dikecilkan dulu');
       }),
       uji('foto yang hilang dan yang rusak dijawab seperti Next', async () => {
         for (const t of [webp, bot]) { const r = await ambil('hilang.png', t); assert.deepEqual([r.status, r.teks], [404, '"url" parameter is valid but upstream response is invalid']); }
@@ -257,7 +259,8 @@ const semua = [
         const j = `/${hari}/sama/`, r = await minta(j, { tajuk: { cookie: 'saya=1' } }); assert.match(r.teks, /lengkap/); await tunggu(2100); await minta(j); await tunggu(400); const b = await minta(j); assert.equal(b.t['x-dari'], 'simpanan'); assert.equal(b.t.etag, r.t.etag); assert.equal(await kali(j), 2); assert.equal((await a.hitung()).terakhir[j].tajuk.cookie, undefined);
       }),
       uji('perayap cukup dengan salinan lama, pembaca tetap memicu penyegaran', async () => {
-        await minta('/isr2/'); await tunggu(2100); assert.equal((await minta('/isr2/', { tajuk: ahrefs })).t['x-dari'], 'simpanan-basi'); await tunggu(300); assert.equal(await kali('/isr2/'), 1);
+        const samar = { 'user-agent': 'Mozilla/5.0 (X11; Linux x86_64) Chrome/158.0.0.0 Safari/537.36', 'sec-ch-ua': '"Chromium";v="158"' };
+        await minta('/isr2/'); await tunggu(2100); for (const t of [ahrefs, samar]) assert.equal((await minta('/isr2/', { tajuk: t })).t['x-dari'], 'simpanan-basi'); await tunggu(300); assert.equal(await kali('/isr2/'), 1);
         await minta('/isr2/', { tajuk: { 'user-agent': 'Googlebot/2.1' } }); await tunggu(300); assert.equal(await kali('/isr2/'), 2, 'segarBot 0 berlaku untuk mesin pencari');
       }),
       uji('halaman yang disusun saat server data gagal tidak menggantikan yang bagus', async () => {

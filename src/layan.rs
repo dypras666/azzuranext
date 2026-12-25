@@ -16,6 +16,8 @@ const BATAS_ISI: usize = 8 << 20;
 const ANTRE_MAKS: usize = 300;
 /// Foto asal yang lebih besar dari ini diserahkan ke Node.
 const BATAS_FOTO: usize = 20 << 20;
+/// Foto asli yang lebih besar dari ini tidak dikirim utuh ke bot, tetapi dikecilkan dulu.
+const BATAS_FOTO_UTUH: u64 = 512 << 10;
 const JAM: u32 = 3600;
 const HARI: u32 = 24 * JAM;
 /// Setelah gagal disegarkan, halaman yang sama baru dicoba lagi setelah selama ini.
@@ -162,7 +164,7 @@ impl Pelayan {
     async fn lewat_simpanan(self: &Rc<Self>, p: Request<Incoming>, j: String, kueri: Option<String>) -> Response<Badan> {
         let (a, t) = (&self.atur, p.headers());
         let gambar = j.trim_end_matches('/') == a.gambar_jalur;
-        let siapa = kunci::peminta(teks(t, header::USER_AGENT));
+        let siapa = kunci::peminta(t);
         let mut ragam = kunci::ragam(t, gambar, &a.gambar_format);
         // Bot biasanya meminta `*/*`. Mereka cukup diberi salinan WebP yang sudah ada, atau foto aslinya.
         let seadanya = siapa != Peminta::Orang && a.foto.is_some() && ragam == Ragam::Gambar(String::new()) && kunci::terima_semua(t);
@@ -360,7 +362,8 @@ impl Pelayan {
         let (k, b) = self.minta_foto(&m, cara.clone(), Some(h)).await.ok()?.into_parts();
         if k.status.is_client_error() { return Some(foto_salah(k.status)); }
         let jenis = ["image/jpeg", "image/png", WEBP, "image/gif"].into_iter().find(|j| teks(&k.headers, header::CONTENT_TYPE) == *j);
-        let jenis = match k.status { StatusCode::OK if !k.headers.contains_key(header::CONTENT_ENCODING) => Some(jenis?), StatusCode::NOT_MODIFIED => None, _ => return None };
+        let muat = || teks(&k.headers, header::CONTENT_LENGTH).parse::<u64>().is_ok_and(|n| n <= BATAS_FOTO_UTUH);
+        let jenis = match k.status { StatusCode::OK if !k.headers.contains_key(header::CONTENT_ENCODING) && muat() => Some(jenis?), StatusCode::NOT_MODIFIED => None, _ => return None };
         tambah(&self.angka.foto, 1);
         let mut j = Response::new(b);
         *j.status_mut() = k.status;
@@ -476,7 +479,7 @@ impl Pelayan {
 
     async fn ke_node(self: &Rc<Self>, p: Request<Incoming>) -> Response<Badan> {
         tambah(&self.angka.lewat, 1);
-        let siapa = kunci::peminta(teks(p.headers(), header::USER_AGENT));
+        let siapa = kunci::peminta(p.headers());
         if siapa == Peminta::Perayap && !self.laju.giliran().await { tambah(&self.angka.ditolak, 1); return nanti(); }
         let (mut k, sisa) = p.into_parts();
         let (asli, cara, jalur) = (k.headers.clone(), k.method.clone(), k.uri.path().to_owned());

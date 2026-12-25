@@ -19,7 +19,7 @@ Setiap permintaan dijawab dari tempat pertama yang bisa:
 
 Halaman yang basi tetap langsung dikirim, lalu disusun ulang di belakang. Kalau Node atau API gagal, salinan lama dipertahankan: halaman yang disusun selagi `fetch` ke server data gagal ditandai, tidak menggantikan salinan yang bagus, dan hanya disimpan sebentar.
 
-Pengunjung dibedakan menurut User-Agent. Mesin pencari dan pratinjau tautan boleh mendapat salinan yang lebih tua (`segarBot`), sedangkan perayap lain seperti alat SEO dan pengumpul data AI cukup dengan salinan sampai 30 hari tanpa penyusunan ulang.
+Pengunjung dibedakan menurut tajuknya. Mesin pencari dan pratinjau tautan boleh mendapat salinan yang lebih tua (`segarBot`), sedangkan perayap lain seperti alat SEO, pengumpul data AI, dan skrip yang menyamar sebagai Chrome cukup dengan salinan sampai 30 hari tanpa penyusunan ulang.
 
 Setelah aplikasi dibangun ulang, gambar yang sudah jadi langsung dipakai lagi. Halaman lama hanya diberikan ke perayap; orang dan mesin pencari selalu mendapat halaman dari build yang baru.
 
@@ -29,7 +29,7 @@ Next.js tidak lagi menulis simpanannya sendiri ke disk. `revalidateTag` dan `rev
 
 Aturan `images` di `next.config` tetap berlaku: ukuran, mutu, `remotePatterns`, umur simpanan, dan penolakannya sama dengan Next.js. Hasilnya WebP, atau JPEG untuk peminta yang tidak mengenal WebP. JPEG dan PNG dikecilkan sambil dibaca, jadi foto besar pun hanya butuh beberapa MB RAM.
 
-- Bot yang menerima jenis gambar apa saja diberi salinan WebP yang sudah ada, atau foto aslinya kalau belum ada.
+- Bot yang menerima jenis gambar apa saja diberi salinan WebP yang sudah ada, atau foto aslinya kalau tidak lebih dari 512 KB.
 - AVIF, GIF diam, PNG berjalin, PNG untuk peminta tanpa WebP, dan foto CMYK masih dikerjakan Node.
 - `loader` sendiri, `unoptimized`, dan `headers()` yang mengenai `/_next/image` membuat semua gambar tetap lewat Node.
 

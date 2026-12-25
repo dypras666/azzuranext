@@ -1,5 +1,5 @@
 //! Kunci simpanan: alamat ditambah ragam jawabannya (HTML, RSC, atau gambar).
-use hyper::{HeaderMap, header::{ACCEPT, HeaderName, HeaderValue}};
+use hyper::{HeaderMap, header::{ACCEPT, HeaderName, HeaderValue, USER_AGENT}};
 use ring::digest::{SHA256, digest};
 
 pub const RSC: HeaderName = HeaderName::from_static("rsc");
@@ -89,7 +89,7 @@ pub fn ragam(t: &HeaderMap, gambar: bool, format: &[String]) -> Ragam {
     Ragam::Rsc { prefetch: t.get(PREFETCH).cloned(), segmen: t.get(SEGMEN).cloned(), pohon: t.get(POHON).cloned() }
 }
 
-/// Siapa yang meminta, menurut User-Agent. Menentukan seberapa baru jawabannya perlu, bukan apa isinya.
+/// Siapa yang meminta, menurut tajuknya. Menentukan seberapa baru jawabannya perlu, bukan apa isinya.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Peminta {
     Orang,
@@ -98,12 +98,14 @@ pub enum Peminta {
     /// Bot lain, seperti alat SEO, pengumpul data AI, dan skrip.
     Perayap,
 }
-pub fn peminta(ua: &str) -> Peminta {
+pub fn peminta(t: &HeaderMap) -> Peminta {
     const PENCARI: [&str; 24] = ["googlebot", "google-", "-google", "googleother", "bingbot", "bingpreview", "yandex", "duckduck", "applebot", "baidu", "slurp", "sogou", "yeti/", "seznam", "qwant", "externalhit", "facebookcatalog", "whatsapp", "telegrambot", "twitterbot", "linkedinbot", "slackbot", "discordbot", "pinterest"];
     const LAIN: [&str; 18] = ["bot", "crawl", "spider", "externalagent", "preview", "python", "curl/", "wget", "go-http", "java/", "okhttp", "scrapy", "headless", "feed", "monitor", "lighthouse", "archiver", "http-client"];
-    let u = ua.to_ascii_lowercase();
-    if PENCARI.iter().any(|k| u.contains(k)) { Peminta::Pencari } else if u.is_empty() || LAIN.iter().any(|k| u.contains(k)) { Peminta::Perayap } else { Peminta::Orang }
+    let u = t.get(USER_AGENT).and_then(|v| v.to_str().ok()).unwrap_or("").to_ascii_lowercase();
+    if PENCARI.iter().any(|k| u.contains(k)) { Peminta::Pencari } else if u.is_empty() || LAIN.iter().any(|k| u.contains(k)) || menyamar(t) { Peminta::Perayap } else { Peminta::Orang }
 }
+/// Browser yang mengirim Sec-CH-UA selalu mengirim Sec-Fetch-* juga. Yang hanya membawa salah satunya adalah skrip yang meniru tajuk browser.
+fn menyamar(t: &HeaderMap) -> bool { t.contains_key("sec-ch-ua") && !["sec-fetch-mode", "sec-fetch-site", "sec-fetch-dest"].iter().any(|n| t.contains_key(*n)) }
 
 #[cfg(test)]
 mod uji {
@@ -138,8 +140,13 @@ mod uji {
     }
     #[test]
     fn golongan_peminta() {
+        let peminta = |u: &'static str| peminta(&t(&[("user-agent", u)]));
         for u in ["Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)", "Mozilla/5.0 (compatible; bingbot/2.0)", "facebookexternalhit/1.1", "WhatsApp/2.23", "AdsBot-Google (+http://www.google.com/adsbot.html)"] { assert_eq!(peminta(u), Peminta::Pencari, "{u}"); }
         for u in ["", "Mozilla/5.0 (compatible; AhrefsBot/7.0; +http://ahrefs.com/robot/)", "Mozilla/5.0 (compatible; SemrushBot/7~bl)", "meta-externalagent/1.1", "curl/8.0", "python-requests/2"] { assert_eq!(peminta(u), Peminta::Perayap, "{u}"); }
         for u in ["Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/140.0 Mobile Safari/537.36", "Mozilla/5.0 (iPhone; CPU iPhone OS 19_0 like Mac OS X) AppleWebKit/605.1.15 [FBAN/FBIOS;FBAV/500]"] { assert_eq!(peminta(u), Peminta::Orang, "{u}"); }
+        let chrome = |lain: &[(&'static str, &'static str)]| super::peminta(&t(&[&[("user-agent", "Mozilla/5.0 (X11; Linux x86_64) Chrome/158.0.0.0 Safari/537.36")], lain].concat()));
+        assert_eq!(chrome(&[("sec-ch-ua", "\"Chromium\";v=\"158\""), ("sec-fetch-mode", "navigate")]), Peminta::Orang);
+        assert_eq!(chrome(&[("sec-ch-ua", "\"Chromium\";v=\"158\""), ("accept-language", "en")]), Peminta::Perayap);
+        assert_eq!(chrome(&[("accept-language", "id")]), Peminta::Orang, "alamat http tidak membawa keduanya");
     }
 }
