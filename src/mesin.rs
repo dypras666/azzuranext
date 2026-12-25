@@ -12,7 +12,8 @@ const KECIL: u64 = 65536;
 fn kosong(port: u16) -> bool { std::net::TcpListener::bind(("127.0.0.1", port)).is_ok() }
 /// Port untuk Node. Diambil di bawah rentang yang dibagikan sistem untuk sambungan keluar (di Linux mulai 32768),
 /// karena di sana port yang baru saja kosong bisa direbut sambungan lain sebelum Node sempat membukanya.
-fn cari_port(acak: u64) -> Option<u16> { (0..100).map(|i| 20_000 + (acak.wrapping_add(i * 101) % 12_000) as u16).find(|p| kosong(*p)) }
+/// `selain`: port pelayan ini sendiri. Di Windows port itu tampak kosong, karena alamatnya berbeda.
+fn cari_port(acak: u64, selain: u16) -> Option<u16> { (0..100).map(|i| 20_000 + (acak.wrapping_add(i * 101) % 12_000) as u16).find(|p| *p != selain && kosong(*p)) }
 
 pub struct Hidup { pub port: u16, pub pid: u32, pub jalan: Cell<u32>, pub terakhir: Cell<Instant> }
 enum Keadaan { Tidur, Bangun, Siap(Rc<Hidup>), Rusak(Instant) }
@@ -113,7 +114,7 @@ impl Mesin {
         let hasil = async {
             let mut ulang = 0;
             'port: loop {
-                let port = cari_port(RandomState::new().hash_one(ulang)).ok_or("tidak ada port kosong untuk Node")?;
+                let port = cari_port(RandomState::new().hash_one(ulang), self.atur.port).ok_or("tidak ada port kosong untuk Node")?;
                 let mut anak = self.perintah(port).spawn().map_err(|e| format!("{} tidak bisa dijalankan: {e}", self.atur.node))?;
                 loop {
                     if let Ok(Some(s)) = anak.try_wait() {
@@ -274,10 +275,11 @@ mod uji {
     #[test]
     fn port_untuk_node() {
         for acak in [0, 7, u64::MAX] {
-            let p = cari_port(acak).unwrap();
+            let p = cari_port(acak, 0).unwrap();
+            assert_ne!(cari_port(acak, p), Some(p), "port pelayan sendiri dilewati");
             assert!((20_000..32_000).contains(&p), "{p}");
             let _dipakai = std::net::TcpListener::bind(("127.0.0.1", p)).unwrap();
-            assert_ne!(cari_port(acak), Some(p), "yang sedang dipakai dilewati");
+            assert_ne!(cari_port(acak, 0), Some(p), "yang sedang dipakai dilewati");
         }
     }
 }

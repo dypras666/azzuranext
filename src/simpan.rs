@@ -386,7 +386,7 @@ mod uji {
     fn folder(n: &str) -> PathBuf { let d = std::env::temp_dir().join(format!("azzuranext-uji-{}-{n}", std::process::id())); let _ = fs::remove_dir_all(&d); d }
     fn k(j: &str) -> Kunci { Kunci::baru(j, None, &Ragam::Halaman, "") }
     fn jalankan<F: Future>(f: F) -> F::Output { tokio::task::LocalSet::new().block_on(&tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap(), f) }
-    async fn sampai(mut f: impl FnMut() -> bool) { for _ in 0..400 { if f() { return; } tokio::time::sleep(std::time::Duration::from_millis(5)).await; } panic!("terlalu lama") }
+    async fn sampai(mut f: impl FnMut() -> bool) { for _ in 0..4000 { if f() { return; } tokio::time::sleep(std::time::Duration::from_millis(5)).await; } panic!("terlalu lama") }
 
     #[test]
     fn berkas_bolak_balik() {

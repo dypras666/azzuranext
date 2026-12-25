@@ -214,7 +214,7 @@ Semua pelayan menerima permintaan yang sama pada saat yang sama. Waktu tunggu di
 
 | Uji | Tempat | Lulus |
 |---|---|---|
-| Unit | Windows | 48 / 48 |
+| Unit | Windows | 49 / 49 |
 | Dari luar | STB | 95 / 95 |
 | Dari luar | Windows | 91 / 91 |
 | Permintaan yang diputar ulang | STB | 1.770 / 1.770 |

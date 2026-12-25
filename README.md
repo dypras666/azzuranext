@@ -19,9 +19,9 @@ Setiap permintaan dijawab dari tempat pertama yang bisa:
 
 Halaman yang basi tetap langsung dikirim, lalu disusun ulang di belakang. Kalau Node atau API gagal, salinan lama dipertahankan: halaman yang disusun selagi `fetch` ke server data gagal hanya disimpan semenit, dan baru menggantikan salinan yang bagus kalau gagalnya sudah lebih dari sejam.
 
-Pengunjung dibedakan menurut tajuknya. Mesin pencari dan pratinjau tautan boleh mendapat salinan yang lebih tua (`segarBot`), sedangkan perayap lain seperti alat SEO, pengumpul data AI, dan skrip yang menyamar sebagai Chrome cukup dengan salinan sampai 30 hari tanpa penyusunan ulang. Peta situs dan RSS tetap disegarkan untuk mereka. `curl`, pemantau situs, dan pustaka HTTP juga dianggap perayap, jadi untuk memeriksa halaman dari terminal pakai `curl -A Mozilla/5.0`.
+Pengunjung dibedakan menurut tajuknya. Mesin pencari dan pratinjau tautan boleh mendapat salinan yang lebih tua (`segarBot`), sedangkan perayap lain seperti alat SEO, pengumpul data AI, dan skrip yang menyamar sebagai Chrome cukup dengan salinan sampai 30 hari tanpa penyusunan ulang. Peta situs dan RSS tetap disegarkan untuk mereka, dengan jatah sendiri. `curl`, pemantau situs, dan pustaka HTTP juga dianggap perayap, jadi untuk memeriksa halaman dari terminal pakai `curl -A Mozilla/5.0`.
 
-Setelah aplikasi dibangun ulang, gambar yang sudah jadi langsung dipakai lagi. Halaman lama hanya diberikan ke perayap; orang dan mesin pencari selalu mendapat halaman dari build yang baru.
+Setelah aplikasi dibangun ulang, gambar yang sudah jadi langsung dipakai lagi, kecuali yang berasal dari `public`. Halaman lama hanya diberikan ke perayap; orang dan mesin pencari selalu mendapat halaman dari build yang baru.
 
 Next.js tidak lagi menulis simpanannya sendiri ke disk. `revalidateTag` dan `revalidatePath` di aplikasi tetap berfungsi.
 
@@ -37,7 +37,7 @@ Kode Next.js hanya diganti kalau isinya persis yang dikenal (Next.js 16.5). Di v
 
 ### Gambar
 
-Aturan `images` di `next.config` tetap berlaku: ukuran, mutu, `remotePatterns`, umur simpanan, dan penolakannya sama dengan Next.js. Hasilnya WebP, atau JPEG untuk peminta yang tidak mengenal WebP. JPEG biasa dan PNG dikecilkan sambil dibaca, jadi foto besar pun hanya butuh beberapa MB RAM. JPEG bertahap harus ditampung utuh, sekitar 50 MB untuk foto 16 megapiksel.
+Aturan `images` di `next.config` tetap berlaku: ukuran, mutu, `remotePatterns`, umur simpanan, dan penolakannya sama dengan Next.js. Hasilnya WebP, atau JPEG untuk peminta yang tidak mengenal WebP. JPEG biasa dan PNG dikecilkan sambil dibaca, jadi foto besar pun hanya butuh beberapa MB RAM. JPEG bertahap harus ditampung utuh, sekitar 50 MB untuk foto 16 megapiksel, dan gambar tembus pandang yang hasilnya 4 megapiksel bisa memakai 160 MB sesaat.
 
 - Bot yang menerima jenis gambar apa saja diberi salinan WebP yang sudah ada, atau foto aslinya kalau tidak lebih dari 512 KB.
 - Gambar dari `public`, AVIF, GIF diam, PNG berjalin, PNG untuk peminta tanpa WebP, foto CMYK, dan gambar tembus pandang yang hasilnya di atas 4 megapiksel masih dikerjakan Node.
@@ -80,7 +80,7 @@ WantedBy=multi-user.target
 
 ## Hasil ukur
 
-Rekaman 708 permintaan asli ke situs berita Next.js 16 selama 10 menit, diputar ulang bersamaan ke Node saja, azzuranext 0.1.0, dan 0.2.0 di STB Amlogic S905X (4 inti Cortex-A53, RAM 2 GB, Armbian dari microSD). Semuanya mulai dari simpanan kosong. 0.2.0 memakai `pantau`, `arsip`, dan umur `simpan` yang lebih panjang. Waktu tunggu dihitung setelah menit pertama.
+Rekaman 708 permintaan asli ke situs berita Next.js 16 selama 10 menit, diputar ulang bersamaan ke Node saja, azzuranext 0.1.0, dan 0.2.0 di STB Amlogic S905X (4 inti Cortex-A53, RAM 2 GB, Armbian dari microSD). Semuanya mulai dari simpanan kosong. 0.2.0 memakai `pantau`, `arsip`, umur `simpan` yang lebih panjang, dan foto unggahan yang diambil langsung dari penyimpanannya lewat `teruskan`. Waktu tunggu dihitung setelah menit pertama.
 
 <p>
 <img src="uji/grafik/cpu.svg" alt="CPU" width="410">
@@ -96,7 +96,7 @@ Saat diserbu perayap (1.062 permintaan dalam 10 menit, simpanan sudah terisi):
 <img src="uji/grafik/badai-ram.svg" alt="RAM rata-rata" width="410">
 </p>
 
-Kalau Node sedang tidur, halaman yang belum tersimpan butuh sekitar 2,6 detik karena Node harus bangun dulu.
+Kalau Node sedang tidur, halaman yang belum tersimpan butuh sekitar 2,4 detik karena Node harus bangun dulu.
 
 Semua grafik dan tabel angkanya ada di [uji/hasil.md](uji/hasil.md).
 
@@ -121,7 +121,7 @@ Semuanya boleh tidak diisi. Letaknya di berkas `azzuranext.json` di folder aplik
 | `lingkungan` | | Variabel lingkungan tambahan untuk Node. Nilainya harus teks |
 | `sebelum` | | Modul yang dijalankan sebelum Next.js, misalnya `["./sebelum.mjs"]` |
 | `simpan` | | Halaman dinamis yang isinya hanya bergantung pada alamat, misalnya `{"/category/": 60}` (detik, paling lama 86400) |
-| `arsip` | `0` | Umur segar terpanjang untuk halaman yang alamatnya bertanggal, seperti `/2019/08/24/judul/` (detik). Umurnya 2% dari usia artikel, paling lama 30 hari. `0` berarti selalu mengikuti aplikasi |
+| `arsip` | `0` | Umur segar terpanjang untuk halaman yang alamatnya bertanggal, seperti `/2019/08/24/judul/` (detik). Umurnya 2% dari usia artikel, paling lama 30 hari. Mesin pencari boleh mendapat salinan sampai sepuluh kali umur itu. `0` berarti selalu mengikuti aplikasi |
 | `pantau` | | Alamat API yang isinya berubah setiap ada berita baru. Lihat di bawah |
 | `teruskan` | | Awalan jalur yang diserahkan ke server lain, misalnya `{"/api/": "https://api.contoh.id"}`. Kalau tujuannya punya folder, misalnya `{"/unggahan/": "https://s3.contoh.id/ember/"}`, berkasnya diambil dari folder itu. Bentuk berfolder ini hanya untuk berkas yang isinya tidak pernah berubah: jawabannya diberi umur setahun, sedangkan kueri dan tajuk pengunjung tidak dikirim |
 | `hilang` | | Server tujuan untuk `/_next/static/` yang tidak ada di sini |

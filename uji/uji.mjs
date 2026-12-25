@@ -52,6 +52,8 @@ function arena(setelan = {}) {
   });
   /** Peminta yang lambat: mengirim teks mentah, lalu diam tanpa membaca jawabannya. */
   a.diam = (teks) => new Promise((ya, tidak) => { const s = net.connect(PORT, '127.0.0.1', () => s.write(teks, () => ya(s))); s.on('error', tidak); s.pause(); });
+  /** Mengirim teks mentah, lalu mengembalikan jawabannya apa adanya. */
+  a.mentah = (teks) => new Promise((ya, tidak) => { let b = ''; const s = net.connect(PORT, '127.0.0.1', () => s.write(teks)); s.on('data', (d) => { b += d.toString('latin1'); }); s.on('close', () => ya(b)); s.on('error', tidak); });
   a.nyala = async (env = {}) => {
     a.log = ''; a.proses = spawn(BINER, [dir], { env: { ...process.env, PORT, ...env } });
     for (const s of [a.proses.stdout, a.proses.stderr]) s.on('data', (d) => { a.log += d; });
@@ -267,10 +269,12 @@ const semua = [
       }),
     ]);
     await uji('build baru: foto dan salinan untuk perayap tidak disusun lagi', async () => {
-      const w = { accept: 'image/webp,*/*' }, g = '/_next/image/?url=%2Fwaris&w=640&q=75', f = (await minta(g, { tajuk: w })).mentah, x = nomor(await minta('/lama9/')); await tunggu(400); await a.padam();
+      const w = { accept: 'image/webp,*/*' }, g = '/_next/image/?url=https%3A%2F%2Fcontoh.id%2Fwaris.png&w=640&q=75', lokal = '/_next/image/?url=%2Flogo.png&w=640&q=75', f = (await minta(g, { tajuk: w })).mentah, x = nomor(await minta('/lama9/')); await minta('/rss9/'); await minta('/robots.txt'); await minta(lokal, { tajuk: w }); await tunggu(400); await a.padam();
       a.tulis('.next/BUILD_ID', 'uji2'); await a.nyala(); await tunggu(600); const ahrefs = { 'user-agent': 'AhrefsBot/7.0' };
       const r = await minta('/lama9/', { tajuk: ahrefs }); assert.deepEqual([nomor(r), r.t['x-dari'], r.t['cache-control']], [x, 'simpanan-lama', 'private, no-store']); const b = await minta(g, { tajuk: w }); assert.equal(b.t['x-dari'], 'simpanan'); assert.ok(b.mentah.equals(f)); assert.equal(a.nyalaan(), 0);
       assert.equal((await minta('/lama9/')).t['x-dari'], 'node', 'pembaca mendapat susunan baru'); assert.equal((await minta('/lama9/', { tajuk: ahrefs })).t['x-dari'], 'simpanan');
+      for (const d of ['node', 'simpanan']) for (const j of ['/rss9/', '/robots.txt']) assert.equal((await minta(j, { tajuk: ahrefs })).t['x-dari'], d, `${j} dari build lama disusun lagi juga demi perayap`);
+      assert.equal((await minta(lokal, { tajuk: w })).t['x-dari'], 'node', 'gambar dari public bisa sudah berganti isi');
     });
     if (LINUX) await uji('SIGHUP membuat semua simpanan disusun ulang', async () => { await minta('/lama3/'); await tunggu(1100); a.proses.kill('SIGHUP'); await tunggu(100); const r = await minta('/lama3/'); assert.equal(r.t['x-nextjs-cache'], 'STALE'); await tunggu(300); assert.equal(nomor(await minta('/lama3/')), 2); });
     if (LINUX) await uji('revalidateTag di aplikasi langsung terlihat', async () => { await minta('/lama4/'); await tunggu(1100); a.proses.kill('SIGUSR2'); await tunggu(100); const r = await minta('/lama4/'); assert.equal(nomor(r), 2); assert.equal(r.t['x-dari'], 'node'); });
@@ -294,9 +298,8 @@ const semua = [
       }),
       uji('peta situs tetap disegarkan demi perayap', async () => { await minta('/peta.xml'); await tunggu(2100); assert.equal((await minta('/peta.xml', { tajuk: ahrefs })).t['x-dari'], 'simpanan-basi'); await tunggu(300); assert.equal(await kali('/peta.xml'), 2); }),
       uji('permintaan yang janggal tidak merusak salinan bersama', async () => {
-        const mentah = (teks) => new Promise((ya, tidak) => { let b = ''; const s = net.connect(a.PORT, '127.0.0.1', () => s.write(teks)); s.on('data', (d) => { b += d.toString('latin1'); }); s.on('close', () => ya(b)); s.on('error', tidak); });
         await minta('/isr-janggal/'); await minta('/salah-minta/'); await tunggu(2100);
-        for (const x of ['HTTP/1.1\r\n', 'HTTP/1.0\r\n', `HTTP/1.1\r\nHost: a\r\nX-Forwarded-Host: ${'a'.repeat(20000)}\r\n`]) assert.match(await mentah(`GET /isr-janggal/ ${x}Connection: close\r\n\r\n`), /^HTTP\/1\.[01] 200[^]*x-dari: simpanan-basi/i);
+        for (const x of ['HTTP/1.1\r\n', 'HTTP/1.0\r\n', `HTTP/1.1\r\nHost: a\r\nX-Forwarded-Host: ${'a'.repeat(20000)}\r\n`]) assert.match(await a.mentah(`GET /isr-janggal/ ${x}Connection: close\r\n\r\n`), /^HTTP\/1\.[01] 200[^]*x-dari: simpanan-basi/i);
         await minta('/salah-minta/'); await tunggu(400); assert.equal(await kali('/isr-janggal/'), 1, 'tidak ikut menyegarkan'); assert.equal(await kali('/salah-minta/'), 2);
         for (const j of ['/isr-janggal/', '/salah-minta/']) { const r = await minta(j); assert.equal(nomor(r), 1, j); assert.match(r.t['x-dari'], /^simpanan/, j); } await tunggu(300); assert.equal(await kali('/isr-janggal/'), 2);
       }),
@@ -347,10 +350,12 @@ const semua = [
         const p = semua(f).find((x) => readFileSync(x).includes(j)), b = readFileSync(p), k = Buffer.from(b.toString('latin1').replace(/\n200 \d{10} (\d+) (\d+) /, (_, segar, dulu) => `\n200 ${t} ${segar} ${basi || dulu} `), 'latin1');
         k.writeUInt32LE(b.readUInt32LE(4) + k.length - b.length, 4); writeFileSync(p, k); utimesSync(p, t, t);
       };
-      await tunggu(400); await a.padam(); tuakan('/lama-c1/'); tuakan('/lama-c2/', 31535940); await a.nyala();
+      await minta('/rss-a/'); await minta('/rss-b/'); await tunggu(400); await a.padam(); tuakan('/lama-c1/'); for (const j of ['/lama-c2/', '/rss-a/', '/rss-b/']) tuakan(j, 31535940); await a.nyala();
       const s = Array.from({ length: 14 }, (_, n) => minta(`/lama-d${n}/`, { tajuk: ahrefs, putus: 1500 }).catch(() => {})); await tunggu(500);
+      assert.match(await a.mentah('GET /lama-c1/ HTTP/1.1\r\nUser-Agent: Mozilla/5.0\r\nConnection: close\r\n\r\n'), /^HTTP\/1\.1 400/, 'permintaan janggal tidak membuang salinannya');
       const r = await minta('/lama-c1/', { tajuk: ahrefs }); assert.deepEqual([r.status, r.t['x-dari'], r.t['cache-control']], [200, 'simpanan-basi', 'private, no-store']); assert.equal((await minta('/lama-baru/', { tajuk: ahrefs })).status, 429);
       const b = await minta('/lama-c2/', { tajuk: ahrefs }); assert.deepEqual([b.t['x-dari'], b.t['cache-control']], ['simpanan-basi', 'private, no-store']); await tunggu(300); assert.equal(await kali('/lama-c2/'), 0, 'menyegarkan demi perayap ikut dibatasi');
+      for (const j of ['/rss-a/', '/rss-b/']) assert.equal((await minta(j, { tajuk: ahrefs })).t['x-dari'], 'simpanan-basi'); await tunggu(400); assert.deepEqual([await kali('/rss-a/'), await kali('/rss-b/')], [1, 0], 'peta situs dan RSS punya jatah sendiri');
       assert.equal((await minta('/lama-c2/')).t['x-dari'], 'simpanan-basi'); await a.sampai(async () => (await kali('/lama-c2/')) === 1); await Promise.all(s);
     });
   }),
