@@ -62,7 +62,7 @@ fn teks_json(b: &[u8], h: &mut Vec<u8>) -> Option<usize> {
     }
 }
 
-/// Jumlah sidik semua teks, angka, dan baris teks mentah di RSC, tanpa rujukan antarbaris.
+/// Jumlah sidik semua larik, objek, dan baris teks mentah di RSC, tanpa rujukan antarbaris.
 fn baris(b: &[u8]) -> u64 {
     let (mut n, mut p) = (0u64, 0);
     while let Some(i) = memchr(b':', &b[p..]).map(|i| p + i + 1) {
@@ -74,8 +74,10 @@ fn baris(b: &[u8]) -> u64 {
     }
     n
 }
+/// Isi satu larik atau objek dihitung berurutan, supaya nilai yang tertukar ketahuan. Antarlarik cukup dijumlahkan, karena React
+/// kadang menulis sebuah elemen langsung di tempatnya dan kadang di baris tersendiri.
 fn satu_baris(b: &[u8]) -> u64 {
-    let (mut n, mut i, mut rujukan) = (0u64, 0, 0);
+    let (mut n, mut i, mut rujukan, mut lapis) = (0u64, 0, 0, vec![FNV]);
     while let Some(c) = b.get(i) {
         let awal = i;
         let sampai = |f: fn(&u8) -> bool| b[awal..].iter().position(|c| !f(c)).map_or(b.len(), |k| awal + k);
@@ -87,15 +89,17 @@ fn satu_baris(b: &[u8]) -> u64 {
             }
             b'-' | b'0'..=b'9' => sampai(|c| matches!(c, b'0'..=b'9' | b'+' | b'-' | b'.' | b'E' | b'e')),
             b'a'..=b'z' => sampai(u8::is_ascii_lowercase),
+            b'[' | b'{' => { lapis.push(FNV); i += 1; continue; }
+            b']' | b'}' if lapis.len() > 1 => { n = n.wrapping_add(lapis.pop().unwrap_or(0)); i += 1; continue; }
             _ => { i += 1; continue; }
         };
         // "$..." menunjuk baris lain, kecuali teks berawalan $ ("$$"), tanggal ("$D"), dan bilangan besar ("$n")
         if *c == b'"' && b.get(awal + 1) == Some(&b'$') && !matches!(b.get(awal + 2), Some(b'$' | b'D' | b'n')) { rujukan = i; continue; }
         // halaman dinamis: kunci React acak per permintaan (21 huruf + v atau m), selalu tepat sesudah nama komponennya
         if rujukan > 0 && awal == rujukan + 1 && acak(&b[awal..i]) { continue; }
-        n = n.wrapping_add(fnv(&b[awal..i]));
+        if let Some(x) = lapis.last_mut() { *x = (*x ^ fnv(&b[awal..i])).wrapping_mul(0x9e37_79b9_7f4a_7c15).rotate_left(29); }
     }
-    n
+    lapis.iter().filter(|x| **x != FNV).fold(n, |n, x| n.wrapping_add(*x))
 }
 fn acak(t: &[u8]) -> bool { t.len() == 24 && matches!(t[22], b'v' | b'm') && t[1..22].iter().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_')) }
 fn teks_mentah(b: &[u8], i: usize) -> Option<(usize, usize)> {
@@ -123,7 +127,11 @@ mod uji {
         assert_eq!(s("1:[\"$\",\"$Le\",\"E2XtfKrVfSg0Gy3Yjkxn8v\",{}]"), s("1:[\"$\",\"$L1f\",\"0123456789abcdefghi-_v\",{}]"), "kunci acak halaman dinamis");
         assert_ne!(k("E2XtfKrVfSg0Gy3Yjkxn8v"), k("0123456789abcdefghi-_v"), "teks yang sama di tempat lain tetap dihitung");
         assert_ne!(k("berita-terbaru"), k("berita-terpopuler"));
-        for rusak in ["1", "1:T", "1:Tzz,a", "1:Tff,a", "1:\"a", "1:\"\\", "1:\"$", ":", "1:-", "1:Tffffffffffffffff,a"] { s(rusak); }
+        let suara = |a: u32, b: u32| s(&format!("1:[\"$\",\"$L2\",null,{{\"data\":[{{\"nama\":\"Andi\",\"suara\":{a}}},{{\"nama\":\"Budi\",\"suara\":{b}}}]}}]"));
+        assert_ne!(suara(120, 95), suara(95, 120), "nilai yang tertukar");
+        assert_ne!(s("1:[3,1,2]"), s("1:[1,2,3]"), "urutan di dalam larik");
+        assert_eq!(s("1:[\"$\",\"b\",null,{\"children\":[\"$\",\"i\",null,{\"id\":7}]}]"), s("1:[\"$\",\"b\",null,{\"children\":\"$L4\"}]\n4:[\"$\",\"i\",null,{\"id\":7}]\n"), "elemen di tempatnya atau di baris sendiri");
+        for rusak in ["1:]", "1:}}[", "1", "1:T", "1:Tzz,a", "1:Tff,a", "1:\"a", "1:\"\\", "1:\"$", ":", "1:-", "1:Tffffffffffffffff,a"] { s(rusak); }
     }
     #[test]
     fn halaman_utuh() {
