@@ -39,9 +39,15 @@ static struct jpeg_error_mgr *pasang(struct galat *g)
 
 /* ---------- membaca ---------- */
 
+/* Menjawab bukan nol kalau waktunya sudah habis. */
+typedef int (*azn_habis)(const void *batas);
+
 struct baca {
   struct jpeg_decompress_struct d;
   struct galat g;
+  struct jpeg_progress_mgr maju;
+  azn_habis habis;
+  const void *batas;
 };
 
 struct azn_kepala {
@@ -76,16 +82,27 @@ void *azn_jpeg_buka(const unsigned char *isi, size_t panjang, struct azn_kepala 
   return b;
 }
 
+/* Dipanggil libjpeg di setiap baris iMCU, juga selama JPEG bertahap dikumpulkan. */
+static void maju(j_common_ptr c)
+{
+  struct baca *b = (struct baca *)c;
+  if (b->habis(b->batas)) gagal(c);
+}
+
 /* Memulai dekode ke bidang YCbCr mentah. dct[i] adalah sisi blok hasil komponen i: 8 utuh, 4 separuh,
  * 2 seperempat, 1 seperdelapan. libjpeg sendiri memperbesar warna 4:2:0 lewat IDCT kalau terang dikecilkan,
  * padahal warnanya akan dikecilkan lagi; karena itu ukurannya dipasang ulang setelah dekode disiapkan,
  * dengan cara yang sama seperti TurboJPEG. */
-int azn_jpeg_mulai(void *p, const int *dct)
+int azn_jpeg_mulai(void *p, const int *dct, azn_habis habis, const void *batas)
 {
   struct baca *b = p;
   int i;
 
   if (setjmp(b->g.pulang)) return 0;
+  b->habis = habis;
+  b->batas = batas;
+  b->maju.progress_monitor = maju;
+  b->d.progress = &b->maju;
   b->d.raw_data_out = TRUE;
   b->d.out_color_space = b->d.jpeg_color_space;
   b->d.dct_method = JDCT_ISLOW;
@@ -161,8 +178,8 @@ struct azn_bidang {
 };
 
 /* Menulis JPEG dari bidang 4:2:0 (atau terang saja kalau komponen 1). Tiap bidang harus sudah diganjal
- * sampai kelipatan satu MCU. tabel: 0 tabel baku JPEG, 3 tabel yang dipakai sharp. hemat: dua lintasan
- * dengan tabel Huffman sendiri. */
+ * sampai kelipatan satu MCU. tabel: 0 tabel baku JPEG, 2 disetel untuk MS-SSIM, 3 yang dipakai sharp.
+ * hemat: dua lintasan dengan tabel Huffman sendiri. */
 int azn_jpeg_tulis(const struct azn_bidang *bidang, int komponen, int lebar, int tinggi, int mutu,
                    int tabel, int hemat, const unsigned char *icc, size_t icc_panjang,
                    azn_tampung tampung, void *ke)

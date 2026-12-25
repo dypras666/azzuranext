@@ -342,7 +342,7 @@ impl Pelayan {
             gambar::Hasil::Baru(b, jenis) => (Bytes::from(b), jenis, umur),
             gambar::Hasil::Asal(jenis, gagal) => (isi, jenis, if gagal { a.umur } else { umur }),
             gambar::Hasil::Tolak(s, pesan) => return Some(Hasil::Lewat(Box::new(polos(StatusCode::from_u16(s).unwrap_or(StatusCode::BAD_REQUEST), "text/plain; charset=utf-8", pesan)))),
-            gambar::Hasil::Node(_) => return None,
+            gambar::Hasil::Node => return None,
         };
         drop(izin);
         tambah(&self.angka.gambar, 1);
