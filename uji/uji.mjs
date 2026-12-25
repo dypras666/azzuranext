@@ -350,12 +350,13 @@ const semua = [
         const p = semua(f).find((x) => readFileSync(x).includes(j)), b = readFileSync(p), k = Buffer.from(b.toString('latin1').replace(/\n200 \d{10} (\d+) (\d+) /, (_, segar, dulu) => `\n200 ${t} ${segar} ${basi || dulu} `), 'latin1');
         k.writeUInt32LE(b.readUInt32LE(4) + k.length - b.length, 4); writeFileSync(p, k); utimesSync(p, t, t);
       };
-      await minta('/rss-a/'); await minta('/rss-b/'); await tunggu(400); await a.padam(); tuakan('/lama-c1/'); for (const j of ['/lama-c2/', '/rss-a/', '/rss-b/']) tuakan(j, 31535940); await a.nyala();
+      for (const j of ['/rss-a/', '/rss-b/', '/rss-c/']) await minta(j); await tunggu(400); await a.padam(); for (const j of ['/lama-c1/', '/rss-c/']) tuakan(j); for (const j of ['/lama-c2/', '/rss-a/', '/rss-b/']) tuakan(j, 31535940); await a.nyala();
       const s = Array.from({ length: 14 }, (_, n) => minta(`/lama-d${n}/`, { tajuk: ahrefs, putus: 1500 }).catch(() => {})); await tunggu(500);
       assert.match(await a.mentah('GET /lama-c1/ HTTP/1.1\r\nUser-Agent: Mozilla/5.0\r\nConnection: close\r\n\r\n'), /^HTTP\/1\.1 400/, 'permintaan janggal tidak membuang salinannya');
       const r = await minta('/lama-c1/', { tajuk: ahrefs }); assert.deepEqual([r.status, r.t['x-dari'], r.t['cache-control']], [200, 'simpanan-basi', 'private, no-store']); assert.equal((await minta('/lama-baru/', { tajuk: ahrefs })).status, 429);
       const b = await minta('/lama-c2/', { tajuk: ahrefs }); assert.deepEqual([b.t['x-dari'], b.t['cache-control']], ['simpanan-basi', 'private, no-store']); await tunggu(300); assert.equal(await kali('/lama-c2/'), 0, 'menyegarkan demi perayap ikut dibatasi');
       for (const j of ['/rss-a/', '/rss-b/']) assert.equal((await minta(j, { tajuk: ahrefs })).t['x-dari'], 'simpanan-basi'); await tunggu(400); assert.deepEqual([await kali('/rss-a/'), await kali('/rss-b/')], [1, 0], 'peta situs dan RSS punya jatah sendiri');
+      await tunggu(1800); assert.equal((await minta('/rss-c/', { tajuk: ahrefs, putus: 1500 })).t['x-dari'], 'node', 'juga yang sudah lewat masa pakainya');
       assert.equal((await minta('/lama-c2/')).t['x-dari'], 'simpanan-basi'); await a.sampai(async () => (await kali('/lama-c2/')) === 1); await Promise.all(s);
     });
   }),

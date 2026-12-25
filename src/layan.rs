@@ -238,12 +238,13 @@ impl Pelayan {
         }
         if seadanya && let Some(j) = self.foto_utuh(&tugas, p.method(), t).await { return j; }
         if !gambar && !alamat_wajar(t) { return self.ke_node(p).await; }
-        if siapa == Peminta::Perayap {
+        // robots.txt dan peta situs bawaan hanya beberapa, dan memang dibuat untuk perayap, jadi tidak dibatasi
+        if siapa == Peminta::Perayap && tugas.paksa.is_none_or(|u| !u.tanpa_kueri) {
             let lama = if temu.is_none() && tugas.ragam == Ragam::Halaman { self.halaman_lama(&tugas).await } else { None };
-            // halaman dari build sebelumnya sudah cukup untuk perayap, sedangkan peta situs dan RSS disusun lagi selama jatahnya ada
-            if let Some(i) = &lama && !(umpan(i) && self.laju_umpan.langsung()) { tambah(&self.angka.basi, 1); return khusus_bot(self.sajikan(i, "STALE", "simpanan-lama", t)); }
-            // robots.txt dan peta situs bawaan hanya beberapa, dan memang dibuat untuk perayap
-            if lama.is_none() && tugas.paksa.is_none_or(|u| !u.tanpa_kueri) {
+            // Peta situs dan RSS lain disusun lagi selama jatahnya sendiri masih ada.
+            if !(temu.as_ref().map(|(x, _)| &x.isi).or(lama.as_ref()).is_some_and(|i| umpan(i)) && self.laju_umpan.langsung()) {
+                // halaman dari build sebelumnya sudah cukup untuk perayap
+                if let Some(i) = &lama { tambah(&self.angka.basi, 1); return khusus_bot(self.sajikan(i, "STALE", "simpanan-lama", t)); }
                 if !self.laju.giliran().await {
                     // salinan yang sudah tua sekali masih lebih berguna daripada penolakan
                     if let Some((x, _)) = &temu && !x.hangus && !x.isi.ragu() && x.isi.status < 400 { tambah(&self.angka.basi, 1); return khusus_bot(self.sajikan(&x.isi, "STALE", "simpanan-basi", t)); }
