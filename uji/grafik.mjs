@@ -27,14 +27,14 @@ ${isi}
 // Batang mendatar: siku di garis nol, ujungnya membulat.
 const batang = (x, y, w, h, kelas) => { w = Math.max(w, 1.5); const r = Math.min(4, w / 2); return `<path class="${kelas}" d="M${x} ${b(y)}h${b(w - r)}a${b(r)} ${b(r)} 0 0 1 ${b(r)} ${b(r)}v${b(h - 2 * r)}a${b(r)} ${b(r)} 0 0 1 ${b(-r)} ${b(r)}h${b(r - w)}z"/>`; };
 
-// Node saja lawan azzuranext, sepasang batang untuk tiap keadaan.
-function banding(nama, judul, satuan, kelompok) {
-  const x0 = 98, lebar = KANAN - 50 - x0, maks = Math.max(...kelompok.flatMap((k) => k.slice(1))); let y = 44, isi = '';
-  for (const [ket, node, azn] of kelompok) {
+// Satu kelompok batang untuk tiap keadaan. Pembanding di baris pertama, bawaannya Node saja lawan azzuranext.
+function banding(nama, judul, satuan, kelompok, siapa = ['Node saja', 'azzuranext'], x0 = 98) {
+  const lebar = KANAN - 50 - x0, maks = Math.max(...kelompok.flatMap((k) => k.slice(1))); let y = 44, isi = '';
+  for (const [ket, ...angka2] of kelompok) {
     if (ket) { isi += teks(TEPI, y + 12, ket, 'redup'); y += 20; }
     const atas = y;
-    for (const [siapa, nilai, kelas] of [['Node saja', node, 'banding'], ['azzuranext', azn, 'utama']]) {
-      const w = nilai / maks * lebar; isi += teks(TEPI, y + 14.5, siapa) + batang(x0, y + 3, w, 14, kelas) + teks(x0 + Math.max(w, 1.5) + 7, y + 14.5, angka(nilai), 'angka'); y += 22;
+    for (const [i, nilai] of angka2.entries()) {
+      const kelas = i ? 'utama' : 'banding', w = nilai / maks * lebar; isi += teks(TEPI, y + 14.5, siapa[i]) + batang(x0, y + 3, w, 14, kelas) + teks(x0 + Math.max(w, 1.5) + 7, y + 14.5, angka(nilai), 'angka'); y += 22;
     }
     isi += `<path class="sumbu" d="M${x0 - .5} ${atas}V${y - 2}"/>`; y += 12;
   }

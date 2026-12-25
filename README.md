@@ -157,3 +157,7 @@ Tajuk `x-dari` di jawaban menyebut asalnya: `berkas`, `alih` (redirect garis mir
 ```sh
 node uji/uji.mjs ./azzuranext
 ```
+
+## Lisensi
+
+[MIT](LICENSE). Pustaka gambar yang ikut di dalam biner disebut di [LISENSI-PUSTAKA.md](LISENSI-PUSTAKA.md).
