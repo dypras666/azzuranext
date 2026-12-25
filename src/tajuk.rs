@@ -2,6 +2,8 @@
 use hyper::{HeaderMap, header::{self, HeaderName, HeaderValue}};
 
 pub const SETAHUN: u32 = 31536000;
+/// Ditulis masuk.mjs: ada permintaan ke server data yang gagal selagi halaman ini disusun, jadi isinya mungkin tidak lengkap.
+pub const RAGU: HeaderName = HeaderName::from_static("x-azn-ragu");
 
 #[derive(Debug, PartialEq, Default)]
 pub struct Aturan { pub segar: Option<u32>, pub basi: u32, pub larang: bool }

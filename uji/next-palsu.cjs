@@ -15,8 +15,10 @@ exports.startServer = async ({ port, hostname, config }) => {
     const j = q.url.split('?')[0], n = hitung[j] = (hitung[j] || 0) + 1;
     terakhir[j] = { tajuk: q.headers, url: q.url, cara: q.method };
     const jawab = (status, t, b) => { r.writeHead(status, t); r.end(b); };
-    if (j === '/__hitung/') return jawab(200, { ...dinamis, 'Content-Type': 'application/json' }, JSON.stringify({ hitung, terakhir, pid: process.pid, compress: config.compress, flush: config.experimental.isrFlushToDisk, sebelum: globalThis.sebelumJalan, dariAtur: process.env.DARI_ATUR }));
+    if (j === '/__hitung/') return jawab(200, { ...dinamis, 'Content-Type': 'application/json' }, JSON.stringify({ hitung, terakhir, pantauan: process.env.PANTAUAN, pid: process.pid, compress: config.compress, flush: config.experimental.isrFlushToDisk, sebelum: globalThis.sebelumJalan, dariAtur: process.env.DARI_ATUR }));
     if (j === '/' || j.startsWith('/isr')) return jawab(200, isr(), isi(`isr ${n}`));
+    if (/^\/\d{4}\//.test(j)) return jawab(200, { ...isr(), ...(q.headers.rsc ? { 'Content-Type': 'text/x-component' } : {}) }, isi(j.includes('/sama') ? 'sama ' + (/Bingbot/.test(q.headers['user-agent']) ? 'lengkap' : 'mengalir') : `arsip ${n}`));
+    if (j.startsWith('/ragu')) { const gagal = j === '/ragu-selalu/' || n > 1; if (gagal) await fetch('http://127.0.0.1:1/').catch(() => {}); return jawab(200, isr(), isi(gagal ? `salah ${n}` : 'bagus 1')); }
     if (j === '/robots.txt' || j === '/peta.xml') return jawab(200, { 'Content-Type': 'text/plain', 'Cache-Control': 'public, max-age=0, must-revalidate', 'x-nextjs-cache': 'HIT', Vary: VARY }, `robots ${n}`);
     if (j.startsWith('/rss')) return jawab(200, { 'Content-Type': 'application/xml', 'Cache-Control': 's-maxage=100' }, `<a>${q.headers['x-forwarded-host'] || q.headers.host} ${n}</a>`);
     if (j === '/potong/') return q.headers.range ? jawab(206, { 'Content-Type': 'video/mp4', 'Cache-Control': 's-maxage=100', 'Content-Range': 'bytes 0-9/4000' }, 'x'.repeat(10)) : jawab(200, { 'Content-Type': 'video/mp4', 'Cache-Control': 's-maxage=100' }, 'x'.repeat(4000));

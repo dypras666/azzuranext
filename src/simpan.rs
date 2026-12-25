@@ -1,12 +1,13 @@
 //! Simpanan jawaban di disk. Isinya sudah padat, jadi menjawab cukup membaca satu berkas (biasanya dari page cache kernel).
 //! Supaya microSD awet, halaman yang sering disegarkan ditahan di RAM dan ditulis paling sering 15 menit sekali.
-use crate::kunci::Kunci;
+use crate::{kunci::Kunci, tajuk::RAGU};
 use bytes::Bytes;
 use hyper::header::{HeaderName, HeaderValue};
 use std::{cell::{Cell, RefCell}, collections::HashMap, fs, io::{self, Read, Write}, path::{Path, PathBuf}, rc::Rc, time::{SystemTime, UNIX_EPOCH}};
 use tokio::{sync::Semaphore, task::{spawn_blocking, spawn_local}};
 
 const TUNDA_TULIS: u32 = 900;
+const JAM: u32 = 3600;
 const BATAS_PANAS: usize = 6 << 20;
 const TANDA: &[u8; 4] = b"AZN1";
 
@@ -27,7 +28,14 @@ pub struct Isi {
     pub etag: u64,
 }
 
-struct Catatan { waktu: u32, pakai: u32, tulis: u32, ukuran: u32, antre: bool }
+impl Isi {
+    /// Disusun selagi server data gagal, jadi hanya dipakai sebentar.
+    pub fn ragu(&self) -> bool { self.tajuk.iter().any(|(n, _)| *n == RAGU) }
+}
+
+/// `antre`: belum boleh disegarkan lagi sebelum waktu ini. `ragu`: kapan penyegarannya pertama kali menghasilkan isi yang meragukan.
+#[derive(Default)]
+struct Catatan { waktu: u32, pakai: u32, tulis: u32, ukuran: u32, antre: u32, ragu: u32 }
 /// Hasil pencarian. `waktu` bisa lebih baru daripada yang tertulis di berkas kalau isinya ternyata tidak berubah.
 /// `usang`: pemilik meminta simpanan lama disusun ulang. `hangus`: aplikasi sudah mengubah isinya, jadi hanya boleh dipakai kalau darurat.
 pub struct Temu { pub isi: Rc<Isi>, pub waktu: u32, pub usang: bool, pub hangus: bool }
@@ -124,7 +132,7 @@ impl Simpanan {
                 pindai(&dir)
             }).await.unwrap_or_default();
             for (k, ukuran, waktu) in isi {
-                t.indeks.borrow_mut().entry(k).or_insert_with(|| { t.total.set(t.total.get() + ukuran as u64); Catatan { waktu, pakai: waktu, tulis: waktu, ukuran, antre: false } });
+                t.indeks.borrow_mut().entry(k).or_insert_with(|| { t.total.set(t.total.get() + ukuran as u64); Catatan { waktu, pakai: waktu, tulis: waktu, ukuran, ..Default::default() } });
             }
             t.lengkap.set(true);
             t.rapikan();
@@ -141,7 +149,7 @@ impl Simpanan {
         match spawn_blocking(move || baca(&p, &teks)).await.ok().flatten() {
             Some(i) => {
                 let ukuran = i.badan.len() as u32;
-                self.indeks.borrow_mut().entry(k.sidik).or_insert_with(|| { self.total.set(self.total.get() + ukuran as u64); Catatan { waktu: i.waktu, pakai: 0, tulis: i.waktu, ukuran, antre: false } });
+                self.indeks.borrow_mut().entry(k.sidik).or_insert_with(|| { self.total.set(self.total.get() + ukuran as u64); Catatan { waktu: i.waktu, tulis: i.waktu, ukuran, ..Default::default() } });
                 Some(self.temu(k.sidik, Rc::new(i)))
             }
             // bisa jadi sudah masuk RAM selagi disk dibaca
@@ -158,11 +166,17 @@ impl Simpanan {
     }
     fn lupakan(&self, s: u128) { if let Some(c) = self.indeks.borrow_mut().remove(&s) { self.total.set(self.total.get().saturating_sub(c.ukuran as u64)); } }
 
-    /// Menandai alamat sedang menunggu disegarkan. false kalau sudah mengantre.
-    pub fn antrekan(&self, s: u128) -> bool { self.indeks.borrow_mut().get_mut(&s).is_some_and(|c| !std::mem::replace(&mut c.antre, true)) }
-    pub fn batal_antre(&self, s: u128) { if let Some(c) = self.indeks.borrow_mut().get_mut(&s) { c.antre = false; } }
+    /// Menandai alamat sedang menunggu disegarkan. false kalau sudah mengantre atau sedang ditunda.
+    pub fn antrekan(&self, s: u128) -> bool { self.indeks.borrow_mut().get_mut(&s).is_some_and(|c| c.antre <= kini() && { c.antre = u32::MAX; true }) }
+    /// Selesai mengantre tanpa isi baru. Boleh diantrekan lagi setelah `tunda` detik.
+    pub fn batal_antre(&self, s: u128, tunda: u32) { if let Some(c) = self.indeks.borrow_mut().get_mut(&s) { c.antre = if tunda > 0 { kini() + tunda } else { 0 }; } }
     /// Isi hasil penyegaran sama persis, cukup umurnya yang diperbarui.
-    pub fn masih_sama(&self, s: u128) { if let Some(c) = self.indeks.borrow_mut().get_mut(&s) { c.waktu = kini(); c.antre = false; } }
+    pub fn masih_sama(&self, s: u128) { if let Some(c) = self.indeks.borrow_mut().get_mut(&s) { (c.waktu, c.antre, c.ragu) = (kini(), 0, 0); } }
+    /// Baru saja gagal disegarkan, jadi salinan lamanya dipakai dulu.
+    pub fn ditunda(&self, s: u128) -> bool { self.indeks.borrow().get(&s).is_some_and(|c| c.antre > kini() && c.antre < u32::MAX) }
+    /// Hasil penyegarannya meragukan. true berarti salinan lama dipertahankan, paling lama sejam sejak kejadian pertama:
+    /// setelah itu dianggap memang begitu keadaannya, misalnya ada layanan tambahan yang sudah mati.
+    pub fn tahan_ragu(&self, s: u128) -> bool { self.indeks.borrow_mut().get_mut(&s).is_some_and(|c| { if c.ragu == 0 { c.ragu = kini(); } kini().saturating_sub(c.ragu) < JAM }) }
     /// Semua simpanan dianggap basi, jadi disusun ulang begitu diminta lagi.
     #[cfg_attr(not(unix), allow(dead_code))]
     pub fn basikan(self: &Rc<Self>) { self.usang_sampai.set(kini()); self.catat_tanda(); }
@@ -190,9 +204,9 @@ impl Simpanan {
         let ukuran = isi.badan.len() as u32;
         let tahan = {
             let mut x = self.indeks.borrow_mut();
-            let c = x.entry(k.sidik).or_insert(Catatan { waktu: 0, pakai: 0, tulis: 0, ukuran: 0, antre: false });
+            let c = x.entry(k.sidik).or_default();
             self.total.set((self.total.get() + ukuran as u64).saturating_sub(c.ukuran as u64));
-            (c.waktu, c.pakai, c.ukuran, c.antre) = (isi.waktu, isi.waktu, ukuran, false);
+            (c.waktu, c.pakai, c.ukuran, c.antre, c.ragu) = (isi.waktu, isi.waktu, ukuran, 0, 0);
             let tahan = c.tulis > 0 && isi.waktu.saturating_sub(c.tulis) < TUNDA_TULIS;
             if !tahan { c.tulis = isi.waktu; }
             tahan
@@ -314,6 +328,14 @@ mod uji {
             assert!(s.antrekan(k("/a/").sidik) && !s.antrekan(k("/a/").sidik) && !s.antrekan(k("/x/").sidik));
             s.masih_sama(k("/a/").sidik);
             assert!(s.antrekan(k("/a/").sidik));
+            assert!(!s.ditunda(k("/a/").sidik), "mengantre bukan ditunda");
+            s.batal_antre(k("/a/").sidik, 60);
+            assert!(s.ditunda(k("/a/").sidik) && !s.antrekan(k("/a/").sidik), "ditunda semenit");
+            s.batal_antre(k("/a/").sidik, 0);
+            assert!(s.antrekan(k("/a/").sidik));
+            assert!(s.tahan_ragu(k("/a/").sidik) && s.tahan_ragu(k("/a/").sidik) && !s.tahan_ragu(k("/x/").sidik));
+            s.indeks.borrow_mut().get_mut(&k("/a/").sidik).unwrap().ragu -= JAM;
+            assert!(!s.tahan_ragu(k("/a/").sidik), "lewat sejam diterima apa adanya");
             fs::create_dir(s.folder().join("kode")).unwrap();
             fs::write(s.folder().join("kode/x"), "x").unwrap();
             s.hanguskan();

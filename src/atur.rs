@@ -1,4 +1,6 @@
 //! Setelan: gabungan `azzuranext.json` (boleh tidak ada), variabel lingkungan, dan berkas hasil build Next.js.
+use crate::rute::Rute;
+use hyper::header::{HeaderName, HeaderValue};
 use serde_json::Value;
 use std::{collections::HashMap, fs, path::{Path, PathBuf}};
 
@@ -13,11 +15,26 @@ impl Asal {
         let (nama, port) = match sisa.rsplit_once(':') { Some((n, p)) => (n, p.parse().ok()?), None => (sisa, if tls { 443 } else { 80 }) };
         (!nama.is_empty() && !nama.contains(['/', '?', '@'])).then(|| Asal { tls, nama: nama.into(), port })
     }
+    /// Alamat lengkap dipecah menjadi server dan jalurnya (selalu diawali garis miring).
+    pub fn baca_url(s: &str) -> Option<(Asal, String)> {
+        let i = s.find("://")? + 3;
+        let batas = s[i..].find(['/', '?']).map_or(s.len(), |n| i + n);
+        let jalur = &s[batas..];
+        Some((Asal::baca(&s[..batas])?, if jalur.starts_with('/') { jalur.into() } else { format!("/{jalur}") }))
+    }
     /// Isi tajuk Host: port hanya ditulis kalau bukan bawaan.
     pub fn host(&self) -> String {
         if self.port == if self.tls { 443 } else { 80 } { self.nama.clone() } else { format!("{}:{}", self.nama, self.port) }
     }
 }
+
+/// Alamat berawalan tertentu yang dijawab server lain. `ganti`: pengganti awalannya di sana, misalnya folder di penyimpanan S3.
+#[derive(Debug)]
+pub struct Terusan { pub awalan: String, pub asal: Asal, pub ganti: Option<String> }
+
+/// Alamat di server data yang isinya berubah setiap ada isi baru. Lihat `pantau.rs`.
+#[derive(Clone, Debug)]
+pub struct Pantauan { pub asal: Asal, pub jalur: String, pub tajuk: Vec<(HeaderName, HeaderValue)>, pub abaikan: Vec<String>, pub maks: u32 }
 
 /// Pola rute Next.js yang dibaca longgar: lebih baik mengira kena daripada terlewat.
 #[derive(Debug, PartialEq)]
@@ -63,7 +80,7 @@ pub struct Atur {
     pub sebelum: Vec<String>,
     /// Halaman dinamis yang isinya hanya bergantung pada alamat: awalan jalur dan umur segarnya (detik).
     pub paksa: Vec<(String, u32)>,
-    pub teruskan: Vec<(String, Asal)>,
+    pub teruskan: Vec<Terusan>,
     /// Tujuan untuk berkas `/_next/static/` yang tidak ada di sini (misalnya build lama di server lain).
     pub hilang: Option<Asal>,
     pub tidur: u64,
@@ -73,6 +90,11 @@ pub struct Atur {
     pub serentak: usize,
     pub serentak_bot: usize,
     pub segar_bot: u32,
+    /// Umur segar terpanjang (detik) untuk halaman yang alamatnya bertanggal. 0 berarti selalu mengikuti aplikasi.
+    pub arsip: u32,
+    /// Halaman baru per menit untuk perayap. 0 berarti tanpa batas.
+    pub jatah_bot: u32,
+    pub pantau: Option<Pantauan>,
     pub simpanan: PathBuf,
     // dari hasil build
     pub build: String,
@@ -88,6 +110,8 @@ pub struct Atur {
     /// Rute berkas buatan (robots.txt, favicon.ico, sitemap.xml) dengan umur segar dan basinya dalam detik.
     /// Next menjawabnya dengan max-age=0, padahal ia sendiri memakai salinan yang sama selama umur itu.
     pub rute: HashMap<String, (u32, u32)>,
+    /// Semua rute aplikasi, untuk mengenali halaman ISR dari alamatnya.
+    pub halaman: Vec<Rute>,
 }
 
 const REDIRECT_BERKAS: &str = r"/:file((?!\.well-known(?:/.*)?)(?:[^/]+/)*[^/]+\.\w+)/";
@@ -110,7 +134,7 @@ impl Atur {
         let akar = akar.to_str().and_then(|s| s.strip_prefix(r"\\?\")).map(PathBuf::from).unwrap_or(akar);
         let s = json(&akar.join("azzuranext.json"))?.unwrap_or(Value::Null);
         if !s.is_null() && !s.is_object() { return Err("azzuranext.json harus berupa objek".into()); }
-        const KENAL: [&str; 17] = ["dist", "node", "opsiNode", "lingkungan", "sebelum", "simpan", "teruskan", "hilang", "tidur", "tunda", "batasRam", "batasDisk", "serentak", "serentakBot", "segarBot", "folderSimpanan", "alamat"];
+        const KENAL: [&str; 20] = ["dist", "node", "opsiNode", "lingkungan", "sebelum", "simpan", "teruskan", "hilang", "tidur", "tunda", "batasRam", "batasDisk", "serentak", "serentakBot", "segarBot", "arsip", "jatahBot", "pantau", "folderSimpanan", "alamat"];
         if let Some(k) = s.as_object().and_then(|o| o.keys().find(|k| !KENAL.contains(&k.as_str()))) { return Err(format!("azzuranext.json: setelan \"{k}\" tidak dikenal")); }
         let angka = |k: &str, bawaan: u64| -> Result<u64, String> { match &s[k] { Value::Null => Ok(bawaan), v => v.as_u64().ok_or(format!("azzuranext.json: \"{k}\" harus angka bulat")) } };
         let asal = |k: &str, v: &Value| -> Result<Asal, String> { v.as_str().and_then(Asal::baca).ok_or(format!("azzuranext.json: \"{k}\" harus alamat server, misalnya https://www.contoh.id")) };
@@ -150,6 +174,12 @@ impl Atur {
         let rute_berkas = bawaan["routes"].as_object().into_iter().flatten().filter(|(_, v)| v["dataRoute"].is_null() && (v["initialRevalidateSeconds"] == false || v["initialRevalidateSeconds"].as_u64() > Some(0)))
             .map(|(k, v)| (format!("{basis}{k}"), (detik(&v["initialRevalidateSeconds"]), detik(&v["initialExpireSeconds"])))).collect();
 
+        // Halaman ISR disebut di prerender-manifest. Rute lain ikut didaftar karena bisa lebih dulu cocok untuk alamat yang sama.
+        let isr: Vec<&str> = [&bawaan["routes"], &bawaan["dynamicRoutes"]].iter().flat_map(|v| v.as_object().into_iter().flatten()).filter(|(_, v)| v["dataRoute"].is_string()).map(|(k, _)| k.as_str()).collect();
+        let lain = [&rute["staticRoutes"], &rute["dynamicRoutes"]];
+        let lain = lain.iter().flat_map(|v| v.as_array().into_iter().flatten()).filter_map(|v| v["page"].as_str()).filter(|p| !isr.contains(p));
+        let halaman = if konfig["i18n"].is_null() { isr.iter().map(|p| (*p, true)).chain(lain.map(|p| (p, false))).filter_map(|(p, i)| Rute::baca(&format!("{basis}{p}"), i)).collect() } else { vec![] };
+
         let mut paksa = vec![];
         for (k, v) in s["simpan"].as_object().into_iter().flatten() {
             if !k.starts_with('/') { return Err(format!("azzuranext.json: awalan \"{k}\" di \"simpan\" harus diawali /")); }
@@ -157,7 +187,29 @@ impl Atur {
         }
         paksa.sort_by_key(|(k, _)| std::cmp::Reverse(k.len()));
         let mut teruskan = vec![];
-        for (k, v) in s["teruskan"].as_object().into_iter().flatten() { teruskan.push((k.clone(), asal("teruskan", v)?)); }
+        for (k, v) in s["teruskan"].as_object().into_iter().flatten() {
+            let (asal, ganti) = v.as_str().and_then(Asal::baca_url).ok_or("azzuranext.json: \"teruskan\" harus alamat server, misalnya https://www.contoh.id")?;
+            if ganti != "/" && !(ganti.ends_with('/') && k.ends_with('/') && !ganti.contains('?')) { return Err(format!("azzuranext.json: \"{k}\" di \"teruskan\" dan folder tujuannya harus sama-sama diakhiri /")); }
+            teruskan.push(Terusan { awalan: k.clone(), asal, ganti: (ganti != "/").then_some(ganti) });
+        }
+
+        let pantau = match &s["pantau"] {
+            Value::Null => None,
+            v => {
+                let kenal = ["alamat", "tajuk", "abaikan", "maks"];
+                if let Some(k) = v.as_object().and_then(|o| o.keys().find(|k| !kenal.contains(&k.as_str()))) { return Err(format!("azzuranext.json: \"{k}\" di \"pantau\" tidak dikenal")); }
+                let (asal, jalur) = v["alamat"].as_str().and_then(Asal::baca_url).ok_or("azzuranext.json: \"alamat\" di \"pantau\" harus alamat lengkap, misalnya https://www.contoh.id/api/berita")?;
+                let mut tajuk = vec![];
+                for (k, i) in v["tajuk"].as_object().into_iter().flatten() {
+                    // nilai rahasia cukup ditunjuk berkasnya: "@.token"
+                    let i = i.as_str().unwrap_or("");
+                    let i = match i.strip_prefix('@') { Some(p) => fs::read_to_string(akar.join(p)).map_err(|e| format!("{p} di \"pantau\" tidak bisa dibaca: {e}"))?.trim().to_owned(), None => i.to_owned() };
+                    tajuk.push((HeaderName::try_from(k.as_str()).map_err(|_| format!("azzuranext.json: tajuk \"{k}\" di \"pantau\" tidak sah"))?, HeaderValue::try_from(i).map_err(|_| format!("azzuranext.json: isi tajuk \"{k}\" di \"pantau\" tidak sah"))?));
+                }
+                let maks = match &v["maks"] { Value::Null => 900, m => m.as_u64().filter(|n| (60..=86400).contains(n)).ok_or("azzuranext.json: \"maks\" di \"pantau\" harus 60 sampai 86400 detik")? as u32 };
+                Some(Pantauan { asal, jalur, tajuk, abaikan: daftar(&v["abaikan"]), maks })
+            }
+        };
 
         let simpanan = teks(&s["folderSimpanan"]).map(|p| akar.join(p)).unwrap_or(dist.join("cache").join("azzuranext"));
         Ok(Atur {
@@ -173,13 +225,14 @@ impl Atur {
             batas_ram: angka("batasRam", 256)?, batas_disk: angka("batasDisk", 500)? * 1048576,
             serentak: angka("serentak", 6)?.max(1) as usize, serentak_bot: angka("serentakBot", 2)?.max(1) as usize,
             segar_bot: angka("segarBot", 3600)?.min(31536000) as u32,
+            arsip: angka("arsip", 0)?.min(2592000) as u32, jatah_bot: angka("jatahBot", 0)?.min(6000) as u32, pantau,
             simpanan, build, basis, garis_miring,
             gambar_jalur: konfig["images"]["path"].as_str().unwrap_or("/_next/image").trim_end_matches('/').to_owned(),
             gambar_format: daftar(&konfig["images"]["formats"]),
             i18n: !konfig["i18n"].is_null(),
             syarat, pakai_host,
             tajuk: rute["headers"].as_array().into_iter().flatten().filter_map(|a| a["source"].as_str()).map(Pola::baca).collect(),
-            penengah, rute: rute_berkas, akar, dist, nama_dist,
+            penengah, rute: rute_berkas, halaman, akar, dist, nama_dist,
         })
     }
     pub fn lewat_penengah(&self, jalur: &str) -> bool { self.penengah.iter().any(|p| p.kena(jalur)) }
@@ -196,6 +249,10 @@ mod uji {
         assert_eq!(Asal::baca("https://www.contoh.id/"), Some(Asal { tls: true, nama: "www.contoh.id".into(), port: 443 }));
         assert_eq!(Asal::baca("http://127.0.0.1:9000").unwrap().host(), "127.0.0.1:9000");
         for x in ["ftp://a", "contoh.id", "https://", "https://a@b", "https://a/b"] { assert_eq!(Asal::baca(x), None, "{x}"); }
+        let u = |s| Asal::baca_url(s).map(|(a, j)| (a.host(), j));
+        assert_eq!(u("https://a.contoh/api/x?n=1"), Some(("a.contoh".into(), "/api/x?n=1".into())));
+        assert_eq!((u("http://a.contoh:81"), u("http://a.contoh?n=1")), (Some(("a.contoh:81".into(), "/".into())), Some(("a.contoh".into(), "/?n=1".into()))));
+        for x in ["a.contoh/x", "ftp://a/x", "https:///x", "https://a@b/x"] { assert_eq!(u(x), None, "{x}"); }
     }
     #[test]
     fn pola_longgar() {

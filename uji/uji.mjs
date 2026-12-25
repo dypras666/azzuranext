@@ -29,7 +29,7 @@ function arena(setelan = {}) {
   tulis('.next/required-server-files.json', { config: { trailingSlash: true, basePath: '', i18n: null, compress: true, images: { path: '/_next/image/', formats: ['image/webp'] }, experimental: { isrFlushToDisk: true } } });
   tulis('.next/routes-manifest.json', { redirects: REDIRECT, headers: [{ source: '/bertajuk/:path*' }], rewrites: { beforeFiles: [], afterFiles: [], fallback: [] } });
   tulis('.next/server/middleware-manifest.json', { middleware: { '/': { matchers: [{ originalSource: '/dalam/:path*' }] } } });
-  tulis('.next/prerender-manifest.json', { routes: { '/': { initialRevalidateSeconds: 1, dataRoute: '/index.rsc' }, '/robots.txt': { initialRevalidateSeconds: false, dataRoute: null }, '/peta.xml': { initialRevalidateSeconds: 1, initialExpireSeconds: 1000, dataRoute: null } } });
+  tulis('.next/prerender-manifest.json', { routes: { '/': { initialRevalidateSeconds: 1, dataRoute: '/index.rsc' }, '/robots.txt': { initialRevalidateSeconds: false, dataRoute: null }, '/peta.xml': { initialRevalidateSeconds: 1, initialExpireSeconds: 1000, dataRoute: null } }, dynamicRoutes: { '/[t]/[b]/[h]/[slug]': { dataRoute: '/[t]/[b]/[h]/[slug].rsc' } } });
   tulis('.next/static/chunks/app/[slug]/a.js', JS); tulis('.next/rahasia.txt', 'rahasia'); tulis('public/logo.png', GAMBAR); tulis('public/bertajuk/x.txt', 'x'); tulis('public/kosong.txt', '');
   tulis('sebelum.mjs', 'globalThis.sebelumJalan = true;'); tulis('server.js', ''); tulis('node_modules/next/package.json', { name: 'next', main: 'index.js' }); tulis('node_modules/next/index.js', '');
   mkdirSync(join(dir, 'node_modules/next/dist/server/lib'), { recursive: true }); copyFileSync(new URL('./next-palsu.cjs', import.meta.url), join(dir, 'node_modules/next/dist/server/lib/start-server.js'));
@@ -142,10 +142,13 @@ const semua = [
       uji('tajuk dalam dan mode draf melewati simpanan', async () => { await minta('/lama2/'); for (const t of [{ 'x-prerender-revalidate': 'x' }, { 'x-middleware-subrequest': 'x' }, { cookie: 'a=1; __prerender_bypass=x' }, { authorization: 'Bearer x' }]) assert.equal((await minta('/lama2/', { tajuk: t })).t['x-dari'], 'node', JSON.stringify(t)); }),
     ]);
   }),
-  kelompok('aliran', { teruskan: { '/api/': `http://127.0.0.1:${port + 500}` } }, async (a, uji) => {
+  kelompok('aliran', { teruskan: { '/api/': `http://127.0.0.1:${port + 500}`, '/unggah/': `http://127.0.0.1:${port + 500}/ember/foto/` } }, async (a, uji) => {
     const { minta, kali } = a, ASAL = a.PORT + 500 + 0; await a.nyala();
     const asal = http.createServer(async (q, r) => {
       let b = ''; for await (const c of q) b += c;
+      if (q.url === '/ember/foto/a.jpg') { r.writeHead(q.headers.range ? 206 : 200, { 'Content-Type': 'image/jpeg', ETag: '"x"', 'x-amz-rahasia': '1', 'Set-Cookie': 'a=1', ...(q.headers.range ? { 'Content-Range': 'bytes 0-1/5' } : {}) }); return r.end(q.headers.range ? 'fo' : `foto${q.headers.cookie || q.headers.authorization || '!'}`); }
+      if (q.url.includes('..') || q.url.includes('%2e')) { r.writeHead(200); return r.end('tembus'); }
+      if (q.url.startsWith('/ember/')) { r.writeHead(403, { 'Content-Type': 'application/xml' }); return r.end('<Error>rahasia</Error>'); }
       if (q.url === '/api/pindah') { r.writeHead(307, { Location: `http://127.0.0.1:${ASAL}/api/lain` }); return r.end(); }
       r.writeHead(200, { 'Content-Type': 'application/json' }); r.end(JSON.stringify({ url: q.url, cara: q.method, t: q.headers, b, soket: q.socket.remotePort }));
     });
@@ -159,6 +162,11 @@ const semua = [
       assert.equal(r.url, '/api/posts/1/view?a=1'); assert.equal(r.b, '{"a":1}'); assert.equal(r.t['x-forwarded-for'], '203.0.113.9'); assert.equal(r.t['cf-ray'], undefined); assert.equal(r.t['cdn-loop'], undefined); assert.equal(r.t.host, `127.0.0.1:${ASAL}`);
       const p = await minta('/api/pindah'); assert.equal(p.status, 307); assert.equal(p.t.location, '/api/lain'); assert.equal(p.t['x-dari'], 'asal');
       const s = []; for (let i = 0; i < 4; i++) { s.push(JSON.parse((await minta('/api/x')).teks).soket); await tunggu(30); } assert.ok(new Set(s).size <= 2, 'sambungan dipakai ulang');
+    });
+    await uji('folder unggahan di penyimpanan lain', async () => {
+      const r = await minta('/unggah/a.jpg', { tajuk: { cookie: 'saya=1', authorization: 'Bearer x' } }); assert.deepEqual([r.status, r.teks, r.t['content-type'], r.t['cache-control'], r.t['access-control-allow-origin']], [200, 'foto!', 'image/jpeg', 'public, max-age=31536000, immutable', '*']); assert.equal(r.t['x-amz-rahasia'] ?? r.t['set-cookie'], undefined);
+      assert.deepEqual([(await minta('/unggah/a.jpg', { tajuk: { range: 'bytes=0-1' } })).status, (await minta('/unggah/a.jpg', { cara: 'HEAD' })).mentah.length], [206, 0]);
+      const b = await minta('/unggah/tidak-ada.jpg'); assert.equal(b.status, 404); assert.ok(!b.teks.includes('rahasia')); for (const j of ['/unggah/../api/x', '/unggah/%2e%2e/x', '/unggah/a/%2E./x', '/unggah/..%5cx']) assert.equal((await minta(j)).status, 404, j);
     });
     asal.close(); asal.closeAllConnections();
     await uji('server asal mati dijawab 502', async () => assert.equal((await minta('/api/x')).status, 502));
@@ -179,6 +187,59 @@ const semua = [
     if (LINUX) await uji('SIGHUP membuat semua simpanan disusun ulang', async () => { await minta('/lama3/'); await tunggu(1100); a.proses.kill('SIGHUP'); await tunggu(100); const r = await minta('/lama3/'); assert.equal(r.t['x-nextjs-cache'], 'STALE'); await tunggu(300); assert.equal(nomor(await minta('/lama3/')), 2); });
     if (LINUX) await uji('revalidateTag di aplikasi langsung terlihat', async () => { await minta('/lama4/'); await tunggu(1100); a.proses.kill('SIGUSR2'); await tunggu(100); const r = await minta('/lama4/'); assert.equal(nomor(r), 2); assert.equal(r.t['x-dari'], 'node'); });
     if (LINUX) await uji('perubahan dari revalidateTag tidak lupa setelah dinyalakan ulang', async () => { await minta('/lama7/'); await tunggu(1100); a.proses.kill('SIGUSR2'); /* umur dihitung per detik, jadi tunggu detik berikutnya */ await tunggu(1100); await a.padam(); await a.nyala(); assert.equal((await minta('/lama7/')).t['x-dari'], 'node'); assert.equal((await minta('/lama7/')).t['x-dari'], 'simpanan'); });
+  }),
+  kelompok('hemat', { arsip: 86400, segarBot: 0, jatahBot: 6 }, async (a, uji) => {
+    const { minta, kali } = a; await a.nyala(); const hari = new Date().toISOString().slice(0, 10).replaceAll('-', '/'), ahrefs = { 'user-agent': 'Mozilla/5.0 (compatible; AhrefsBot/7.0)' };
+    await Promise.all([
+      uji('artikel lama segar lebih lama, yang baru tetap mengikuti aplikasi', async () => {
+        for (const j of ['/2019/08/24/lama/', `/${hari}/baru/`]) await minta(j); await tunggu(2100);
+        assert.equal((await minta('/2019/08/24/lama/')).t['x-dari'], 'simpanan'); assert.equal((await minta(`/${hari}/baru/`)).t['x-dari'], 'simpanan-basi');
+        await minta('/isr1/'); await tunggu(2100); assert.equal((await minta('/isr1/')).t['x-dari'], 'simpanan-basi', 'tanpa tanggal');
+      }),
+      uji('halaman ISR selalu disusun seragam, jadi isi yang sama dikenali', async () => {
+        const j = `/${hari}/sama/`, r = await minta(j, { tajuk: { cookie: 'saya=1' } }); assert.match(r.teks, /lengkap/); await tunggu(2100); await minta(j); await tunggu(400); const b = await minta(j); assert.equal(b.t['x-dari'], 'simpanan'); assert.equal(b.t.etag, r.t.etag); assert.equal(await kali(j), 2); assert.equal((await a.hitung()).terakhir[j].tajuk.cookie, undefined);
+      }),
+      uji('perayap cukup dengan salinan lama, pembaca tetap memicu penyegaran', async () => {
+        await minta('/isr2/'); await tunggu(2100); assert.equal((await minta('/isr2/', { tajuk: ahrefs })).t['x-dari'], 'simpanan-basi'); await tunggu(300); assert.equal(await kali('/isr2/'), 1);
+        await minta('/isr2/', { tajuk: { 'user-agent': 'Googlebot/2.1' } }); await tunggu(300); assert.equal(await kali('/isr2/'), 2, 'segarBot 0 berlaku untuk mesin pencari');
+      }),
+      uji('halaman yang disusun saat server data gagal tidak menggantikan yang bagus', async () => {
+        const r = await minta('/ragu/'); assert.match(r.teks, /bagus/); await tunggu(2100); await minta('/ragu/'); await tunggu(500); assert.equal(await kali('/ragu/'), 2);
+        const b = await minta('/ragu/'); assert.match(b.teks, /bagus/); await tunggu(300); assert.equal(await kali('/ragu/'), 2, 'tidak langsung dicoba lagi');
+        const s = await minta('/ragu-selalu/'), t = await minta('/ragu-selalu/'); assert.deepEqual([nomor(s), nomor(t), t.t['x-dari'], t.t['x-azn-ragu']], [1, 1, 'simpanan', undefined], 'yang selalu begitu tetap disimpan sebentar');
+        await tunggu(2100); assert.equal(nomor(await minta('/ragu-selalu/', { tajuk: { 'user-agent': 'Googlebot/2.1' } })), 2, 'tidak disajikan basi');
+      }),
+      uji('susunan rute dan kerangka prefetch tidak disusun berulang', async () => {
+        const t = { rsc: '1', 'next-router-prefetch': '1' }, p = (seg) => ({ tajuk: { ...t, ...(seg ? { 'next-router-segment-prefetch': seg } : {}) } }), u = (seg) => `${j}?_rsc=${penanda('1', seg || '0', '0', '0')}`, j = `/${hari}/rute/`;
+        for (const s of ['/_tree', '/__PAGE__']) await minta(u(s), p(s)); await tunggu(2100); assert.equal((await minta(u('/_tree'), p('/_tree'))).t['x-dari'], 'simpanan');
+      }),
+    ]);
+    await uji('jatah halaman baru untuk perayap, yang tersimpan tetap dilayani', async () => {
+      // enam per menit berarti sepuluh detik per giliran: yang pertama langsung, dua berikutnya menunggu, sisanya diminta kembali nanti
+      const r = await Promise.race([Promise.all([1, 2, 3, 4, 5, 6].map((n) => Promise.race([minta(`/lama-b${n}/`, { tajuk: ahrefs }).catch(() => ({})), tunggu(1500).then(() => ({ status: 'menunggu' }))])))]), s = r.map((x) => x.status);
+      assert.deepEqual(['200', '429', 'menunggu'].map((x) => s.filter((y) => String(y) === x).length), [1, 3, 2], s.join()); assert.equal(r.find((x) => x.status === 429).t['retry-after'], '300');
+      assert.equal((await minta('/lama-b9/')).status, 200, 'pembaca tidak kena jatah'); assert.equal((await minta('/isr1/', { tajuk: ahrefs })).status, 200);
+    });
+  }),
+  kelompok('pantau', {}, async (a, uji) => {
+    const { minta, kali } = a, ASAL = a.PORT + 500; let berita = [{ id: 1, judul: 'a', meta: { dibaca: 1 } }], diminta = 0, token;
+    const asal = http.createServer((q, r) => { diminta++; token = q.headers['x-token']; berita[0].meta.dibaca++; r.writeHead(200, { 'Content-Type': 'application/json' }); r.end(JSON.stringify(berita)); }); await new Promise((r) => asal.listen(ASAL, '127.0.0.1', r));
+    a.tulis('.token', 'abc\n'); a.atur({ pantau: { alamat: `http://127.0.0.1:${ASAL}/api/berita?n=20`, tajuk: { 'X-Token': '@.token' }, abaikan: ['meta'] } }); await a.nyala();
+    const folder = () => join(a.dir, '.next/cache/azzuranext', readdirSync(join(a.dir, '.next/cache/azzuranext')).find((x) => x.length === 12)), sidik = (x) => BigInt('0x' + createHash('sha256').update(JSON.stringify(x)).digest('hex').slice(0, 32)).toString(16);
+    // Seolah-olah sumbernya terakhir berubah sejam lalu, supaya uji tidak perlu menunggu.
+    const anggap = async (x) => { await a.padam(); writeFileSync(join(folder(), 'pantauan'), `${sidik(x)} ${Math.floor(Date.now() / 1000) - 3600}`); await a.nyala(); };
+    await uji('sumber tetap: halaman basi tidak disusun ulang dan Node tidak dibangunkan', async () => {
+      await minta('/isr1/'); await tunggu(300); await anggap([{ id: 1, judul: 'a' }]); await tunggu(1500); diminta = 0;
+      for (let i = 0; i < 3; i++) { const r = await minta('/isr1/'); assert.equal(nomor(r), 1); assert.match(r.t['x-dari'], /^simpanan/); await tunggu(400); }
+      assert.equal(a.nyalaan(), 0, 'Node tidak perlu bangun'); assert.equal(diminta, 1, 'diperiksa paling sering semenit sekali'); assert.equal(token, 'abc');
+    });
+    await uji('sumber berubah: disusun ulang', async () => {
+      await anggap([{ id: 1, judul: 'lain' }]); await minta('/isr1/'); await a.sampai(() => a.nyalaan() === 1); await a.sampai(async () => (await kali('/isr1/')) === 1);
+    });
+    await uji('sumber mati: kembali ke aturan biasa', async () => {
+      await anggap([{ id: 1, judul: 'a' }]); asal.close(); asal.closeAllConnections(); await minta('/isr1/'); await a.sampai(() => /pantauan 127\.0\.0\.1 tidak bisa dibaca/.test(a.log)); await a.sampai(() => a.nyalaan() === 1);
+    });
+    asal.close(); asal.closeAllConnections();
   }),
   kelompok('bertahan', {}, async (a, uji) => {
     const { minta } = a; await a.nyala(); await minta('/lama/'); await minta('/tetap/');
@@ -203,7 +264,7 @@ const semua = [
     await uji('banyak permintaan saat Node masih menyala', async () => { const r = await Promise.all(Array.from({ length: 30 }, (_, i) => minta(`/dinamis/?n=${i}`))); assert.ok(r.every((x) => x.status === 200)); assert.equal(a.nyalaan(), 1); });
     await uji('Node yang gagal menyala tidak dicoba terus-menerus', async () => { await minta('/lama/'); await tunggu(200); await a.padam(); await a.nyala({ GAGAL_NYALA: '1' }); const r = await Promise.all(Array.from({ length: 5 }, () => minta('/dinamis/'))); assert.ok(r.every((x) => x.status === 503)); assert.equal((await minta('/lama/')).status, 200, 'yang tersimpan tetap jalan'); assert.ok((a.log.match(/sebelum siap/g) || []).length <= 2, a.log); });
     await uji('setelan yang salah ditolak dengan jelas', async () => {
-      await a.padam(); for (const [x, pola] of [[{ simpann: 1 }, /simpann.*tidak dikenal/], [{ teruskan: { '/a/': 'bukan-url' } }, /alamat server/], [{ simpan: { '/a/': 0 } }, /1 sampai 86400/]]) { a.atur(x); let l = ''; const p = spawn(BINER, [a.dir], { env: { ...process.env, PORT: a.PORT } }); p.stderr.on('data', (d) => { l += d; }); const k = await new Promise((r) => p.on('close', r)); assert.notEqual(k, 0); assert.match(l, pola); }
+      await a.padam(); for (const [x, pola] of [[{ simpann: 1 }, /simpann.*tidak dikenal/], [{ teruskan: { '/a/': 'bukan-url' } }, /alamat server/], [{ teruskan: { '/a/': 'http://192.0.2.1/b' } }, /diakhiri/], [{ simpan: { '/a/': 0 } }, /1 sampai 86400/], [{ pantau: { alamat: 'contoh' } }, /alamat lengkap/], [{ pantau: { alamat: 'http://192.0.2.1/', tajuk: { a: '@tidak-ada' } } }, /tidak-ada/]]) { a.atur(x); let l = ''; const p = spawn(BINER, [a.dir], { env: { ...process.env, PORT: a.PORT } }); p.stderr.on('data', (d) => { l += d; }); const k = await new Promise((r) => p.on('close', r)); assert.notEqual(k, 0); assert.match(l, pola); }
     });
   }),
   // Handler simpanan untuk Next, diuji langsung dengan kelas dasar palsu.
@@ -222,7 +283,7 @@ const semua = [
         const v = { kind: 'APP_PAGE', html: 'a', rscData: Buffer.alloc(10), segmentData: new Map([['/_tree', Buffer.alloc(5)]]) };
         await c.set(kunci('/index'), v, { cacheControl: { revalidate: 1 } }); assert.equal((await c.get(kunci('/index'), H)).value, v, 'ragam RSC berbagi satu susunan');
         await tunda(1100); assert.equal(await c.get(kunci('/index'), H), null, 'lewat umur disusun ulang');
-        const f = { kind: 'FETCH', data: { body: 'x' }, revalidate: 1 }; await c.set('f', f, { fetchCache: true }); await tunda(1100); assert.equal((await new K({}).get('f', F)).value, f, 'hasil fetch basi tetap diberikan, Next yang menilai');
+        const f = { kind: 'FETCH', data: { body: 'x' }, revalidate: 1 }; await c.set('f', f, { fetchCache: true }); await tunda(1100); assert.equal(await new K({}).get('f', F), null, 'hasil fetch yang lewat umur diambil baru'); await c.set('f', f, { fetchCache: true }); assert.equal((await new K({}).get('f', { ...F, revalidate: 60 })).value, f, 'dibagi antar-objek');
         for (let i = 0; i < 40; i++) await c.set('b' + i, { kind: 'FETCH', data: { body: 'x'.repeat(1 << 18) } }, { fetchCache: true });
         let n = 0; for (let i = 0; i < 40; i++) if (await c.get('b' + i, F)) n++; assert.ok(n >= 6 && n <= 8, 'terbatas 4 MB: ' + n);
         await c.set('raksasa', { kind: 'FETCH', data: { body: 'x'.repeat(3 << 20) } }, { fetchCache: true }); assert.equal(await c.get('raksasa', F), null); await c.set('b39', null, {}); assert.equal(await c.get('b39', F), null);

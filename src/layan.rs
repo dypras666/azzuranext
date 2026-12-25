@@ -1,10 +1,10 @@
 //! Pelayan utama: memutuskan dari mana setiap permintaan dijawab.
 //! Urutannya: server lain, berkas statis, redirect garis miring, simpanan, baru Node.
-use crate::{angka::{Angka, tambah}, atur::{Asal, Atur, Kunci as Syarat}, badan::{Badan, kumpul}, berkas::{self, Berkas}, jalur, kunci::{self, Kunci, Ragam}, mesin::Mesin, padat, simpan::{Isi, Simpanan, Temu, kini}, tajuk::{self, SETAHUN}, terus::Terus};
+use crate::{angka::{Angka, tambah}, atur::{Asal, Atur, Kunci as Syarat, Terusan}, badan::{Badan, kumpul}, berkas::{self, Berkas}, jalur, kunci::{self, Kunci, Peminta, Ragam}, mesin::Mesin, padat, pantau::Pantau, rute, simpan::{Isi, Simpanan, Temu, kini}, tajuk::{self, RAGU, SETAHUN}, terus::Terus};
 use bytes::Bytes;
 use hyper::{HeaderMap, Method, Request, Response, StatusCode, Uri, Version, body::{Body, Incoming}, header::{self, HeaderName, HeaderValue}, http::response::Parts};
-use std::{cell::RefCell, collections::{HashMap, HashSet, VecDeque}, convert::Infallible, rc::Rc, time::{Duration, Instant, UNIX_EPOCH}};
-use tokio::{sync::{Notify, oneshot}, task::{spawn_blocking, spawn_local}, time::timeout};
+use std::{cell::{Cell, RefCell}, collections::{HashMap, HashSet, VecDeque}, convert::Infallible, rc::Rc, time::{Duration, Instant, UNIX_EPOCH}};
+use tokio::{sync::{Notify, oneshot}, task::{spawn_blocking, spawn_local}, time::{sleep_until, timeout}};
 
 const DARI: HeaderName = HeaderName::from_static("x-dari");
 const CACHE_NEXT: HeaderName = HeaderName::from_static("x-nextjs-cache");
@@ -13,18 +13,38 @@ const PRERENDER: HeaderName = HeaderName::from_static("x-nextjs-prerender");
 const ASAL_PEMINTA: [HeaderName; 4] = [header::HOST, HeaderName::from_static("x-forwarded-host"), HeaderName::from_static("x-forwarded-proto"), HeaderName::from_static("x-forwarded-port")];
 /// Jawaban lebih besar dari ini dialirkan saja, tidak disimpan.
 const BATAS_ISI: usize = 8 << 20;
-/// Untuk halaman dinamis yang disimpan paksa: dianggap bot oleh Next, sehingga HTML-nya langsung lengkap tanpa potongan susulan.
+const ANTRE_MAKS: usize = 300;
+const JAM: u32 = 3600;
+const HARI: u32 = 24 * JAM;
+/// Setelah gagal disegarkan, halaman yang sama baru dicoba lagi setelah selama ini.
+const COBA_LAGI: u32 = 60;
+/// Untuk halaman yang pasti disimpan: dianggap bot oleh Next, sehingga HTML-nya langsung lengkap tanpa potongan susulan.
 const UA_HALAMAN: &str = "Mozilla/5.0 (compatible; azzuranext; Bingbot)";
 const UA_RSC: &str = "Mozilla/5.0 (X11; Linux aarch64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36";
 
 /// Yang perlu diketahui untuk menyusun ulang satu jawaban tanpa peminta aslinya. `paksa` dipakai kalau jawabannya tidak menyebut umur.
+/// `isr`: rutenya sudah pasti ISR, jadi tajuk peminta tidak berpengaruh dan selalu dibuat seragam.
 /// Kunci `utama` hanya berisi jalur, untuk halaman ISR. Kunci `penuh` memuat host dan kueri, karena rute buatan sendiri bisa menulis keduanya di jawabannya.
 #[derive(Clone)]
-struct Tugas { jalur: String, kueri: Option<String>, ragam: Ragam, asal: Vec<(HeaderName, HeaderValue)>, paksa: Option<Umur>, utama: Kunci, penuh: Kunci }
+struct Tugas { jalur: String, kueri: Option<String>, ragam: Ragam, asal: Vec<(HeaderName, HeaderValue)>, paksa: Option<Umur>, isr: bool, utama: Kunci, penuh: Kunci }
 
 enum Hasil { Ada(Rc<Isi>), Lewat(Box<Response<Badan>>), Gagal(String) }
 #[derive(Clone, Copy)]
 struct Umur { segar: u32, basi: u32, tanpa_kueri: bool }
+
+/// Mengatur laju halaman baru untuk perayap: digilir merata, dan yang antreannya terlalu panjang diminta kembali nanti.
+struct Laju { sela: Option<Duration>, berikut: Cell<Instant> }
+impl Laju {
+    fn baru(per_menit: u32) -> Laju { Laju { sela: (per_menit > 0).then(|| Duration::from_secs(60) / per_menit), berikut: Cell::new(Instant::now()) } }
+    async fn giliran(&self) -> bool {
+        let Some(sela) = self.sela else { return true };
+        let t = self.berikut.get().max(Instant::now());
+        if t.saturating_duration_since(Instant::now()) > Duration::from_secs(20) { return false; }
+        self.berikut.set(t + sela);
+        sleep_until(t.into()).await;
+        true
+    }
+}
 
 pub struct Pelayan {
     pub atur: Rc<Atur>,
@@ -37,6 +57,8 @@ pub struct Pelayan {
     tak_tersimpan: RefCell<HashSet<u128>>,
     antre: RefCell<VecDeque<Tugas>>,
     ada_tugas: Notify,
+    pantau: Option<Rc<Pantau>>,
+    laju: Laju,
 }
 
 /// Selama ini dipegang, permintaan yang sama menunggu hasilnya, tidak ikut menyusun.
@@ -55,13 +77,20 @@ fn repot() -> Response<Badan> {
     j.headers_mut().insert(header::RETRY_AFTER, HeaderValue::from_static("5"));
     j
 }
+fn nanti() -> Response<Badan> {
+    let mut j = polos(StatusCode::TOO_MANY_REQUESTS, "text/plain; charset=utf-8", "Terlalu banyak halaman baru. Coba lagi nanti.");
+    j.headers_mut().insert(header::RETRY_AFTER, HeaderValue::from_static("300"));
+    j
+}
 fn teks<'a>(t: &'a HeaderMap, n: impl header::AsHeaderName) -> &'a str { t.get(n).and_then(|v| v.to_str().ok()).unwrap_or("") }
 fn nilai(s: &str) -> HeaderValue { HeaderValue::from_str(s).unwrap_or(HeaderValue::from_static("")) }
 
 impl Pelayan {
     pub fn baru(atur: Rc<Atur>, simpanan: Rc<Simpanan>, mesin: Rc<Mesin>, angka: Rc<Angka>) -> Rc<Pelayan> {
         let berkas = berkas::kumpul(&atur);
-        let p = Rc::new(Pelayan { atur, berkas, simpanan, mesin, terus: Terus::default(), angka, terbang: Default::default(), tak_tersimpan: Default::default(), antre: Default::default(), ada_tugas: Notify::new() });
+        let pantau = atur.pantau.clone().map(|a| Pantau::baru(a, simpanan.folder().join("pantauan")));
+        let laju = Laju::baru(atur.jatah_bot);
+        let p = Rc::new(Pelayan { atur, berkas, simpanan, mesin, terus: Terus::default(), angka, terbang: Default::default(), tak_tersimpan: Default::default(), antre: Default::default(), ada_tugas: Notify::new(), pantau, laju });
         spawn_local(p.clone().penyegar());
         p
     }
@@ -83,7 +112,7 @@ impl Pelayan {
         let ambil = matches!(*p.method(), Method::GET | Method::HEAD);
         let (j, kueri) = (p.uri().path().to_owned(), p.uri().query().map(str::to_owned));
         if !j.starts_with('/') { return polos(StatusCode::BAD_REQUEST, "text/plain; charset=utf-8", "alamat tidak sah"); }
-        if let Some((_, asal)) = a.teruskan.iter().find(|(x, _)| j.starts_with(x.as_str())) { return self.ke_asal(asal, p).await; }
+        if let Some(x) = a.teruskan.iter().find(|x| j.starts_with(x.awalan.as_str())) { return if x.ganti.is_some() && ambil { self.ke_gudang(x, p).await } else { self.ke_asal(&x.asal, p).await }; }
         let langsung = !a.lewat_penengah(&j);
         if langsung && !a.ada_tajuk(&j) {
             if ambil {
@@ -133,31 +162,44 @@ impl Pelayan {
             a.umur_paksa(&j).filter(|_| k.as_deref().is_none_or(|k| k.strip_prefix("page=").is_some_and(|n| !n.is_empty() && n.len() < 6 && n.bytes().all(|c| c.is_ascii_digit()))))
                 .map(|d| Umur { segar: d, basi: (d * 10).max(600), tanpa_kueri: false })
         };
-        let tugas = Tugas { utama: Kunci::baru(&j, None, &ragam, if a.pakai_host { &host } else { "" }), penuh: Kunci::baru(&j, Some(k.as_deref().unwrap_or("")), &ragam, &host), jalur: j, kueri: k, ragam, asal, paksa };
-        let bot = kunci::bot(teks(t, header::USER_AGENT));
+        let isr = rute::isr(&a.halaman, &j).is_some();
+        let tugas = Tugas { isr, utama: Kunci::baru(&j, None, &ragam, if a.pakai_host { &host } else { "" }), penuh: Kunci::baru(&j, Some(k.as_deref().unwrap_or("")), &ragam, &host), jalur: j, kueri: k, ragam, asal, paksa };
+        let siapa = kunci::peminta(teks(t, header::USER_AGENT));
         let temu = self.cari(&tugas).await;
         if let Some((x, sidik)) = &temu && !x.hangus {
             let umur = kini().saturating_sub(x.waktu);
-            if !x.usang && umur <= x.isi.segar { tambah(&self.angka.simpanan, 1); return self.sajikan(&x.isi, "HIT", "simpanan", t); }
-            // salinan yang belum terlalu tua sudah cukup untuk bot, tidak perlu menyusun ulang demi mereka
-            let cukup_bot = bot && !x.usang && umur < a.segar_bot;
-            if cukup_bot || umur <= x.isi.segar.saturating_add(x.isi.basi) {
-                if !cukup_bot { self.segarkan(tugas, *sidik); }
+            let segar = self.segar(&x.isi, &tugas.jalur);
+            if !x.usang && umur <= segar { tambah(&self.angka.simpanan, 1); return self.sajikan(&x.isi, "HIT", "simpanan", t); }
+            // Salinan yang belum terlalu tua sudah cukup untuk bot, tidak perlu menyusun ulang demi mereka. Untuk arsip batasnya sepuluh kali umur segarnya.
+            let arsip = if segar > x.isi.segar { segar.saturating_mul(10).min(30 * HARI) } else { 0 };
+            let cukup = !x.usang && !x.isi.ragu() && umur < match siapa { Peminta::Orang => 0, Peminta::Pencari => a.segar_bot.max(arsip), Peminta::Perayap => a.segar_bot.max(30 * HARI) };
+            if cukup || umur <= segar.saturating_add(x.isi.basi) {
+                if !cukup { self.segarkan(tugas, *sidik); }
                 tambah(&self.angka.basi, 1);
                 return self.sajikan(&x.isi, "STALE", "simpanan-basi", t);
             }
+            if !x.usang && !x.isi.ragu() && self.masih_berlaku(x.waktu).await { tambah(&self.angka.simpanan, 1); return self.sajikan(&x.isi, "HIT", "simpanan", t); }
+            if self.simpanan.ditunda(*sidik) { tambah(&self.angka.basi, 1); return self.sajikan(&x.isi, "STALE", "simpanan-darurat", t); }
         }
+        if siapa == Peminta::Perayap && !self.laju.giliran().await { tambah(&self.angka.ditolak, 1); return nanti(); }
         let (kepala, _) = p.into_parts();
-        match self.susun(tugas, kepala.headers.clone(), bot).await {
+        match self.susun(tugas, kepala.headers.clone(), siapa != Peminta::Orang).await {
             Hasil::Ada(i) => self.sajikan(&i, "MISS", "node", &kepala.headers),
             Hasil::Lewat(x) => { tambah(&self.angka.lewat, 1); self.alirkan(*x, &kepala.headers, &kepala.method) }
             Hasil::Gagal(e) => {
                 tambah(&self.angka.gagal, 1);
                 eprintln!("{} gagal disusun: {e}", kepala.uri.path());
-                match temu { Some((x, _)) => self.sajikan(&x.isi, "STALE", "simpanan-darurat", &kepala.headers), None => repot() }
+                match temu { Some((x, s)) => { self.simpanan.batal_antre(s, COBA_LAGI); self.sajikan(&x.isi, "STALE", "simpanan-darurat", &kepala.headers) } None => repot() }
             }
         }
     }
+
+    /// Umur segar yang berlaku. Artikel lama jarang berubah, jadi yang alamatnya bertanggal boleh dipakai lebih lama: 2% dari umurnya.
+    fn segar(&self, i: &Isi, jalur: &str) -> u32 {
+        if self.atur.arsip == 0 || i.segar == 0 || i.status != 200 { return i.segar; }
+        i.segar.max(jalur::umur_tanggal(jalur, kini()).map_or(0, |u| (u / 50).min(self.atur.arsip)))
+    }
+    async fn masih_berlaku(&self, waktu: u32) -> bool { match &self.pantau { Some(p) => p.tetap_sejak(waktu).await, None => false } }
 
     async fn cari(&self, t: &Tugas) -> Option<(Temu, u128)> {
         if let Some(x) = self.simpanan.ambil(&t.utama).await { return Some((x, t.utama.sidik)); }
@@ -197,9 +239,9 @@ impl Pelayan {
     }
 
     fn permintaan(&self, t: &Tugas, asli: Option<HeaderMap>) -> Result<Request<Badan>, String> {
-        // Tajuk peminta hanya dipakai kalau belum tentu disimpan. Selain itu dibuat seragam supaya salinannya netral.
+        // Tajuk peminta hanya dipakai kalau belum tentu disimpan. Selain itu dibuat seragam supaya salinannya netral, dan isi yang tidak berubah bisa dikenali.
         // Range ikut diteruskan: jawaban sebagian (206) tidak pernah disimpan, dan halaman biasa toh dijawab utuh.
-        let mut h = match asli.filter(|_| t.paksa.is_none()) {
+        let mut h = match asli.filter(|_| t.paksa.is_none() && !t.isr) {
             Some(mut h) => { tajuk::buang_hop(&mut h); for n in [header::IF_NONE_MATCH, header::IF_MODIFIED_SINCE, header::IF_MATCH, header::IF_UNMODIFIED_SINCE, header::ACCEPT_ENCODING, header::CONTENT_LENGTH] { h.remove(n); } h }
             None => {
                 let mut h = HeaderMap::new();
@@ -228,7 +270,12 @@ impl Pelayan {
         let p = match self.permintaan(t, asli) { Ok(p) => p, Err(e) => return Hasil::Gagal(e) };
         let (j, jaga) = match self.mesin.minta(p, bot).await { Ok(x) => x, Err(e) => return Hasil::Gagal(e) };
         let (mut k, sisa) = j.into_parts();
-        let umur = self.umur(&k, t);
+        let ragu = k.headers.remove(RAGU).is_some();
+        // Halaman galat, atau yang disusun selagi server data gagal, tidak boleh menggantikan salinan yang bagus.
+        if (ragu || k.status.is_server_error()) && let Some((x, s)) = self.cari(t).await && !x.hangus && x.isi.status == 200 && !x.isi.ragu() && (k.status.is_server_error() || self.simpanan.tahan_ragu(s)) {
+            return Hasil::Gagal(if ragu { "server data sedang gagal, salinan lama dipertahankan".into() } else { format!("Node menjawab {}", k.status.as_u16()) });
+        }
+        let umur = self.umur(&k, t).map(|u| if ragu { Umur { segar: u.segar.min(COBA_LAGI), basi: 0, ..u } } else { u });
         tajuk::buang_hop(&mut k.headers);
         let Some(u) = umur else { return Hasil::Lewat(Box::new(Response::from_parts(k, Badan::Alir { awal: None, sisa, jaga: Some(Box::new(jaga)) }))) };
         let isi = match timeout(Duration::from_secs(60), kumpul(sisa, BATAS_ISI)).await {
@@ -243,7 +290,8 @@ impl Pelayan {
         let padatkan = !sudah && isi.len() > 1024 && padat::layak(teks(&k.headers, header::CONTENT_TYPE));
         let Ok((isi, etag)) = spawn_blocking(move || { let e = kunci::sidik(&isi) as u64; (if padatkan { Bytes::from(padat::gzip(&isi, 6)) } else { isi }, e) }).await else { return Hasil::Gagal("gagal memadatkan".into()) };
         if padatkan || sudah { tajuk::tambah_vary(&mut k.headers); }
-        let tajuk: Vec<_> = k.headers.iter().filter(|(n, _)| **n != header::DATE && **n != header::CONTENT_LENGTH).map(|(n, v)| (n.clone(), v.clone())).collect();
+        let mut tajuk: Vec<_> = k.headers.iter().filter(|(n, _)| **n != header::DATE && **n != header::CONTENT_LENGTH).map(|(n, v)| (n.clone(), v.clone())).collect();
+        if ragu { tajuk.push((RAGU, HeaderValue::from_static("1"))); }
         let kunci = if u.tanpa_kueri { &t.utama } else { &t.penuh };
         let baru = Isi { status: k.status.as_u16(), tajuk, badan: isi, gzip: padatkan || sudah, tanpa_kueri: u.tanpa_kueri, waktu: kini(), segar: u.segar, basi: u.basi, etag };
         if let Some(lama) = self.simpanan.ambil(kunci).await && lama.isi.etag == etag && lama.isi.status == baru.status && lama.isi.segar == baru.segar && lama.isi.tajuk.len() == baru.tajuk.len() {
@@ -260,14 +308,22 @@ impl Pelayan {
         if h.contains_key(header::SET_COOKIE) || !tajuk::vary_aman(h, matches!(t.ragam, Ragam::Gambar(_))) || !matches!(teks(h, header::CONTENT_ENCODING), "" | "gzip") { return None; }
         let tanpa_kueri = h.get(PRERENDER).is_some_and(|v| v == "1") && !matches!(t.ragam, Ragam::Gambar(_));
         let a = tajuk::aturan(h);
+        // Susunan rute sama selama build-nya sama.
+        let pohon = k.status == StatusCode::OK && matches!(&t.ragam, Ragam::Rsc { segmen: Some(s), .. } if s == "/_tree");
         match a.segar.filter(|s| *s > 0 && !a.larang && matches!(k.status.as_u16(), 200 | 301 | 308 | 404 | 410)) {
             Some(mut segar) => {
                 // Klien Next sendiri menganggap data RSC segar selama ini, jadi server tidak perlu lebih rajin.
-                if tanpa_kueri && matches!(t.ragam, Ragam::Rsc { .. }) { segar = segar.max(teks(h, "x-nextjs-stale-time").parse().unwrap_or(0).min(3600)); }
+                if tanpa_kueri && matches!(t.ragam, Ragam::Rsc { .. }) { segar = segar.max(teks(h, "x-nextjs-stale-time").parse().unwrap_or(0).min(JAM)); }
                 if h.get(CACHE_NEXT).is_some_and(|v| v == "STALE") { segar = 0; }
+                if pohon && tanpa_kueri { segar = SETAHUN; }
                 Some(Umur { segar, basi: a.basi, tanpa_kueri })
             }
-            None => t.paksa.filter(|_| k.status == StatusCode::OK).map(|p| Umur { tanpa_kueri: p.tanpa_kueri || tanpa_kueri, ..p }),
+            None => t.paksa.filter(|_| k.status == StatusCode::OK).map(|p| {
+                // Prefetch halaman dinamis berhenti di batas loading, jadi isinya hanya kerangka dan bukan data halamannya.
+                let kerangka = matches!(&t.ragam, Ragam::Rsc { prefetch: Some(v), segmen: None, .. } if v == "1");
+                let (segar, basi) = if pohon { (SETAHUN, 0) } else if kerangka { (p.segar.max(JAM), HARI) } else { (p.segar, p.basi) };
+                Umur { segar, basi, tanpa_kueri: p.tanpa_kueri || tanpa_kueri }
+            }),
         }
     }
 
@@ -276,7 +332,7 @@ impl Pelayan {
         *j.status_mut() = StatusCode::from_u16(i.status).unwrap_or(StatusCode::OK);
         let h = j.headers_mut();
         h.reserve(i.tajuk.len() + 3);
-        for (n, v) in &i.tajuk { h.append(n.clone(), v.clone()); }
+        for (n, v) in i.tajuk.iter().filter(|(n, _)| *n != RAGU) { h.append(n.clone(), v.clone()); }
         if h.contains_key(CACHE_NEXT) { h.insert(CACHE_NEXT, HeaderValue::from_static(cache)); }
         h.insert(DARI, HeaderValue::from_static(dari));
         if !h.contains_key(header::ETAG) { h.insert(header::ETAG, nilai(&format!("W/\"{:x}\"", i.etag))); }
@@ -312,7 +368,8 @@ impl Pelayan {
 
     async fn ke_node(self: &Rc<Self>, p: Request<Incoming>) -> Response<Badan> {
         tambah(&self.angka.lewat, 1);
-        let bot = kunci::bot(teks(p.headers(), header::USER_AGENT));
+        let siapa = kunci::peminta(teks(p.headers(), header::USER_AGENT));
+        if siapa == Peminta::Perayap && !self.laju.giliran().await { tambah(&self.angka.ditolak, 1); return nanti(); }
         let (mut k, sisa) = p.into_parts();
         let (asli, cara, jalur) = (k.headers.clone(), k.method.clone(), k.uri.path().to_owned());
         tajuk::buang_hop(&mut k.headers);
@@ -320,9 +377,10 @@ impl Pelayan {
         k.version = Version::HTTP_11;
         if let Some(x) = k.uri.path_and_query().cloned() { k.uri = Uri::from(x); }
         let isi = if sisa.is_end_stream() { Badan::kosong() } else { Badan::Alir { awal: None, sisa, jaga: None } };
-        match self.mesin.minta(Request::from_parts(k, isi), bot).await {
+        match self.mesin.minta(Request::from_parts(k, isi), siapa != Peminta::Orang).await {
             Ok((j, jaga)) => {
                 let (mut k, sisa) = j.into_parts();
+                k.headers.remove(RAGU);
                 tajuk::buang_hop(&mut k.headers);
                 self.alirkan(Response::from_parts(k, Badan::Alir { awal: None, sisa, jaga: Some(Box::new(jaga)) }), &asli, &cara)
             }
@@ -353,6 +411,39 @@ impl Pelayan {
                 Response::from_parts(k, b)
             }
             Err(e) => { tambah(&self.angka.gagal, 1); eprintln!("server asal {jalur}: {e}"); polos(StatusCode::BAD_GATEWAY, "application/json", "{\"error\":\"server asal tidak menjawab\"}") }
+        }
+    }
+
+    /// Berkas unggahan di penyimpanan lain (S3 dan sejenisnya). Tajuk pembaca tidak ikut dikirim, dan pesan galatnya tidak ikut disampaikan.
+    async fn ke_gudang(&self, x: &Terusan, p: Request<Incoming>) -> Response<Badan> {
+        tambah(&self.angka.asal, 1);
+        let (cara, t) = (p.method().clone(), p.headers());
+        let mut h = HeaderMap::new();
+        h.insert(header::HOST, nilai(&x.asal.host()));
+        h.insert(header::USER_AGENT, HeaderValue::from_static("azzuranext"));
+        for n in [header::ACCEPT, header::RANGE, header::IF_RANGE, header::IF_NONE_MATCH, header::IF_MODIFIED_SINCE] { if let Some(v) = t.get(&n) { h.insert(n, v.clone()); } }
+        let sisa = &p.uri().path()[x.awalan.len()..];
+        // `..` tidak boleh menembus ke folder lain di sana
+        let aman = jalur::buka_persen(sisa).is_some_and(|s| !s.contains('\\') && s.split('/').all(|r| r != ".." && r != "."));
+        let Some(uri) = format!("{}{sisa}", x.ganti.as_deref().unwrap_or("/")).parse::<Uri>().ok().filter(|_| aman) else { return polos(StatusCode::NOT_FOUND, "text/plain; charset=utf-8", "Not Found") };
+        let mut q = Request::new(Badan::kosong());
+        (*q.method_mut(), *q.uri_mut(), *q.headers_mut()) = (cara, uri, h);
+        match self.terus.minta(&x.asal, q).await {
+            Ok(j) if matches!(j.status().as_u16(), 200 | 206 | 304 | 416) => {
+                let (k, b) = j.into_parts();
+                let mut j = Response::new(b);
+                *j.status_mut() = k.status;
+                let h = j.headers_mut();
+                for n in [header::CONTENT_TYPE, header::CONTENT_LENGTH, header::CONTENT_RANGE, header::CONTENT_ENCODING, header::ACCEPT_RANGES, header::ETAG, header::LAST_MODIFIED] { if let Some(v) = k.headers.get(&n) { h.insert(n, v.clone()); } }
+                // berkas unggahan bernama tetap dan isinya tidak pernah diganti
+                h.insert(header::CACHE_CONTROL, HeaderValue::from_static("public, max-age=31536000, immutable"));
+                h.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, HeaderValue::from_static("*"));
+                h.insert(DARI, HeaderValue::from_static("asal"));
+                j
+            }
+            Ok(j) if j.status().is_server_error() => { tambah(&self.angka.gagal, 1); polos(StatusCode::BAD_GATEWAY, "text/plain; charset=utf-8", "server asal tidak menjawab") }
+            Ok(_) => polos(StatusCode::NOT_FOUND, "text/plain; charset=utf-8", "Not Found"),
+            Err(e) => { tambah(&self.angka.gagal, 1); eprintln!("server asal {}: {e}", x.asal.nama); polos(StatusCode::BAD_GATEWAY, "text/plain; charset=utf-8", "server asal tidak menjawab") }
         }
     }
 
@@ -404,28 +495,35 @@ impl Pelayan {
 
     fn segarkan(self: &Rc<Self>, t: Tugas, sidik: u128) {
         if !self.simpanan.antrekan(sidik) { return; }
-        let mut a = self.antre.borrow_mut();
-        if a.len() >= 300 { self.simpanan.batal_antre(sidik); return; }
-        a.push_back(t);
-        self.mesin.menunggu.set(a.len());
+        if self.mesin.menunggu.get() >= ANTRE_MAKS { self.simpanan.batal_antre(sidik, 0); return; }
+        self.mesin.menunggu.set(self.mesin.menunggu.get() + 1);
+        self.antre.borrow_mut().push_back(t);
         self.ada_tugas.notify_one();
     }
-    /// Menyusun ulang halaman basi satu per satu. Node yang sedang tidur tidak dibangunkan demi satu halaman: ditunggu sebentar supaya terkumpul.
+    /// Menyusun ulang halaman basi satu per satu. Yang sumbernya ternyata belum berubah dicoret dulu.
+    /// Node yang sedang tidur tidak dibangunkan demi satu halaman: ditunggu sebentar supaya terkumpul.
     async fn penyegar(self: Rc<Self>) {
+        let (mut perlu, mut mulai) = (VecDeque::<(Tugas, u128)>::new(), Instant::now());
+        let beres = || self.mesin.menunggu.set(self.mesin.menunggu.get().saturating_sub(1));
         loop {
-            while self.antre.borrow().is_empty() { self.ada_tugas.notified().await; }
-            let mulai = Instant::now();
-            while !self.mesin.siap() && mulai.elapsed().as_secs() < self.atur.tunda && self.antre.borrow().len() < 8 { let _ = timeout(Duration::from_secs(1), self.ada_tugas.notified()).await; }
-            let Some(t) = self.antre.borrow_mut().pop_front() else { continue };
-            let sidik = match self.cari(&t).await { Some((_, s)) => s, None => t.penuh.sidik };
+            loop {
+                let Some(t) = self.antre.borrow_mut().pop_front() else { break };
+                match self.cari(&t).await {
+                    Some((x, s)) if !x.usang && !x.hangus && self.masih_berlaku(x.waktu).await => { tambah(&self.angka.terpantau, 1); self.simpanan.batal_antre(s, 0); beres(); }
+                    x => { if perlu.is_empty() { mulai = Instant::now(); } let s = x.map_or(t.penuh.sidik, |x| x.1); perlu.push_back((t, s)); }
+                }
+            }
+            if perlu.is_empty() { self.ada_tugas.notified().await; continue; }
+            if !self.mesin.siap() && mulai.elapsed().as_secs() < self.atur.tunda && perlu.len() < 8 { let _ = timeout(Duration::from_secs(1), self.ada_tugas.notified()).await; continue; }
+            let Some((t, sidik)) = perlu.pop_front() else { continue };
             match self.dari_node(&t, None, true).await {
-                Hasil::Ada(_) => { tambah(&self.angka.disegarkan, 1); self.simpanan.batal_antre(sidik); }
+                Hasil::Ada(_) => { tambah(&self.angka.disegarkan, 1); self.simpanan.batal_antre(sidik, 0); }
                 // halaman sudah dihapus atau tidak lagi boleh disimpan
                 Hasil::Lewat(j) if !j.status().is_server_error() => self.simpanan.hapus(sidik),
-                // Node atau server asal sedang bermasalah: pertahankan yang lama, coba lagi setelah umur segarnya lewat
-                Hasil::Lewat(_) | Hasil::Gagal(_) => self.simpanan.masih_sama(sidik),
+                // Node atau server data sedang bermasalah: pertahankan yang lama
+                Hasil::Lewat(_) | Hasil::Gagal(_) => self.simpanan.batal_antre(sidik, COBA_LAGI),
             }
-            self.mesin.menunggu.set(self.antre.borrow().len());
+            beres();
         }
     }
 }

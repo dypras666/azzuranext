@@ -77,6 +77,16 @@ impl Body for Badan {
     }
 }
 
+/// Mengumpulkan isi yang mestinya kecil. Yang melebihi `batas` dianggap gagal.
+pub async fn kumpul_semua(mut dari: Badan, batas: usize) -> Result<Bytes, Galat> {
+    let mut b = bytes::BytesMut::new();
+    while let Some(f) = std::future::poll_fn(|cx| Pin::new(&mut dari).poll_frame(cx)).await {
+        if let Ok(d) = f?.into_data() { b.extend_from_slice(&d); }
+        if b.len() > batas { return Err("isinya terlalu besar".into()); }
+    }
+    Ok(b.freeze())
+}
+
 /// Mengumpulkan isi sampai habis. Kalau melebihi `batas`, yang sudah terbaca dikembalikan bersama sisanya.
 pub async fn kumpul(mut dari: Incoming, batas: usize) -> Result<Result<Bytes, (Bytes, Incoming)>, Galat> {
     let mut b = bytes::BytesMut::with_capacity(dari.size_hint().exact().unwrap_or(16384).min(batas as u64) as usize);

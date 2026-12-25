@@ -86,9 +86,20 @@ pub fn ragam(t: &HeaderMap, gambar: bool, format: &[String]) -> Ragam {
     Ragam::Rsc { prefetch: t.get(PREFETCH).cloned(), segmen: t.get(SEGMEN).cloned(), pohon: t.get(POHON).cloned() }
 }
 
-pub fn bot(ua: &str) -> bool {
+/// Siapa yang meminta, menurut User-Agent. Menentukan seberapa baru jawabannya perlu, bukan apa isinya.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Peminta {
+    Orang,
+    /// Mesin pencari dan pratinjau tautan: hasilnya dilihat orang.
+    Pencari,
+    /// Bot lain, seperti alat SEO, pengumpul data AI, dan skrip.
+    Perayap,
+}
+pub fn peminta(ua: &str) -> Peminta {
+    const PENCARI: [&str; 24] = ["googlebot", "google-", "-google", "googleother", "bingbot", "bingpreview", "yandex", "duckduck", "applebot", "baidu", "slurp", "sogou", "yeti/", "seznam", "qwant", "externalhit", "facebookcatalog", "whatsapp", "telegrambot", "twitterbot", "linkedinbot", "slackbot", "discordbot", "pinterest"];
+    const LAIN: [&str; 18] = ["bot", "crawl", "spider", "externalagent", "preview", "python", "curl/", "wget", "go-http", "java/", "okhttp", "scrapy", "headless", "feed", "monitor", "lighthouse", "archiver", "http-client"];
     let u = ua.to_ascii_lowercase();
-    u.is_empty() || ["bot", "crawl", "spider", "slurp", "externalhit", "externalagent", "preview", "python", "curl/", "wget", "go-http", "java/", "okhttp", "scrapy", "headless", "feed", "monitor", "lighthouse", "archiver"].iter().any(|k| u.contains(k))
+    if PENCARI.iter().any(|k| u.contains(k)) { Peminta::Pencari } else if u.is_empty() || LAIN.iter().any(|k| u.contains(k)) { Peminta::Perayap } else { Peminta::Orang }
 }
 
 #[cfg(test)]
@@ -123,8 +134,9 @@ mod uji {
         assert!(h("contoh.id/a", "/b/") != h("contoh.id", "/a/b/"), "host tidak bisa menyamar jadi jalur");
     }
     #[test]
-    fn kenal_bot() {
-        assert!(bot("Mozilla/5.0 (compatible; Googlebot/2.1)") && bot("facebookexternalhit/1.1") && bot(""));
-        assert!(!bot("Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/140.0 Mobile Safari/537.36"));
+    fn golongan_peminta() {
+        for u in ["Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)", "Mozilla/5.0 (compatible; bingbot/2.0)", "facebookexternalhit/1.1", "WhatsApp/2.23", "AdsBot-Google (+http://www.google.com/adsbot.html)"] { assert_eq!(peminta(u), Peminta::Pencari, "{u}"); }
+        for u in ["", "Mozilla/5.0 (compatible; AhrefsBot/7.0; +http://ahrefs.com/robot/)", "Mozilla/5.0 (compatible; SemrushBot/7~bl)", "meta-externalagent/1.1", "curl/8.0", "python-requests/2"] { assert_eq!(peminta(u), Peminta::Perayap, "{u}"); }
+        for u in ["Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/140.0 Mobile Safari/537.36", "Mozilla/5.0 (iPhone; CPU iPhone OS 19_0 like Mac OS X) AppleWebKit/605.1.15 [FBAN/FBIOS;FBAV/500]"] { assert_eq!(peminta(u), Peminta::Orang, "{u}"); }
     }
 }

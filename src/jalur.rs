@@ -50,6 +50,19 @@ pub fn punya_kueri(kueri: Option<&str>, nama: &str) -> bool {
     kueri.unwrap_or("").split('&').any(|p| { let k = p.split('=').next().unwrap_or(""); k == nama || buka_persen(k).is_some_and(|b| b == nama) })
 }
 
+/// Umur isi (detik) menurut tanggal di alamatnya, seperti `/2019/08/24/judul/`. Dihitung dari akhir hari itu di zona waktu mana pun.
+/// None kalau alamatnya tidak bertanggal atau harinya belum lewat.
+pub fn umur_tanggal(jalur: &str, kini: u32) -> Option<u32> {
+    let mut r = jalur.strip_prefix('/')?.split('/');
+    let mut angka = |n: usize| r.next().filter(|x| x.len() == n && x.bytes().all(|c| c.is_ascii_digit())).and_then(|x| x.parse::<i64>().ok());
+    let (t, b, h) = (angka(4)?, angka(2)?, angka(2)?);
+    if t < 1970 || !(1..=12).contains(&b) || !(1..=31).contains(&h) { return None; }
+    // hari sejak 1970, dengan tahun yang dimulai bulan Maret supaya hari kabisat jatuh di ujung
+    let (y, m) = if b > 2 { (t, b - 3) } else { (t - 1, b + 9) };
+    let hari = 365 * y + y / 4 - y / 100 + y / 400 + (153 * m + 2) / 5 + h - 1 - 719468;
+    u32::try_from(kini as i64 - (hari + 1) * 86400 - 43200).ok()
+}
+
 #[cfg(test)]
 mod uji {
     use super::*;
@@ -69,6 +82,15 @@ mod uji {
         for (j, k) in [("/", None), ("/berita/", None), ("/logo.png", None), ("//jahat.id", None), ("/a//b", None), ("/.well-known/x", None), ("/.well-known", None), ("/a%20b", None), ("/a\\b", None), ("/berita", Some("a")), ("/berita", Some("q=a+b")), ("/.env/", None), ("/a./", None), ("/a.b-c/", None)] {
             assert_eq!(g(j, k), None, "{j} {k:?}");
         }
+    }
+    #[test]
+    fn tanggal_di_alamat() {
+        // 24 Agustus 2019 berakhir di semua zona waktu pada 25 Agustus 12.00 UTC
+        const AKHIR: u32 = 1566734400;
+        assert_eq!(umur_tanggal("/2019/08/24/judul/", AKHIR + 7), Some(7));
+        assert_eq!(umur_tanggal("/2019/08/24/judul/", AKHIR - 1), None, "harinya belum lewat");
+        assert_eq!(umur_tanggal("/2024/02/29/a/", 1709294400), Some(0));
+        for j in ["/", "/berita/", "/2019/8/24/a/", "/2019/13/01/a/", "/2019/08/", "/20190/08/24/", "/a/2019/08/24/", "/2019/08/xx/"] { assert_eq!(umur_tanggal(j, u32::MAX), None, "{j}"); }
     }
     #[test]
     fn kueri() {

@@ -25,9 +25,9 @@ module.exports = class Ingat extends Dasar {
   async get(kunci, ctx) {
     const x = ingat.get(kunci);
     if (x) {
-      const umur = x.cacheControl?.revalidate;
-      // Halaman yang lewat umurnya langsung disusun ulang, karena salinan lamanya sudah dipegang pelayan di depan.
-      if (x.value.kind === 'FETCH' || umur === false || (kini() - x.lastModified) / 1000 < umur) { ingat.delete(kunci); ingat.set(kunci, x); return x; }
+      const umur = x.value.kind === 'FETCH' ? ctx.revalidate || x.value.revalidate || false : x.cacheControl?.revalidate;
+      // Yang lewat umurnya tidak dipakai lagi: salinan lamanya sudah dipegang pelayan di depan, jadi yang disusun sekarang harus dari data baru.
+      if (umur === false || (kini() - x.lastModified) / 1000 < umur) { ingat.delete(kunci); ingat.set(kunci, x); return x; }
       buang(kunci);
       return null;
     }
