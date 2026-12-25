@@ -1,5 +1,5 @@
 // Uji dari luar lewat HTTP: node uji/uji.mjs <berkas azzuranext>
-// Tiap kelompok punya folder, port, dan pelayan sendiri, sehingga semuanya bisa jalan bersamaan.
+// Tiap kelompok punya folder, port, dan pelayan sendiri, sehingga semuanya bisa jalan bersamaan. HANYA=jatah menjalankan satu kelompok saja.
 import http from 'node:http';
 import net from 'node:net';
 import { spawn } from 'node:child_process';
@@ -69,6 +69,7 @@ function arena(setelan = {}) {
   return a;
 }
 async function kelompok(nama, setelan, isi) {
+  if (process.env.HANYA && process.env.HANYA !== nama) return;
   const a = arena(setelan), mulai = Date.now();
   const uji = async (n, f) => { try { await f(); lulus++; } catch (e) { gagal++; console.log(`GAGAL [${nama}] ${n}\n  ${e.stack.split('\n').slice(0, 9).join('\n  ')}\n  log: ${a.log.slice(-600)}`); } };
   try { await isi(a, uji); } catch (e) { gagal++; console.log(`GAGAL [${nama}] ${e.stack}\n  log: ${a.log.slice(-600)}`); }
@@ -363,6 +364,10 @@ const semua = [
       for (const j of ['/rss-a/', '/rss-b/']) assert.equal((await minta(j, { tajuk: ahrefs })).t['x-dari'], 'simpanan-basi'); await tunggu(400); assert.deepEqual([await kali('/rss-a/'), await kali('/rss-b/')], [1, 0], 'peta situs dan RSS punya jatah sendiri');
       await tunggu(1800); assert.equal((await minta('/rss-c/', { tajuk: ahrefs, putus: 1500 })).t['x-dari'], 'node', 'juga yang sudah lewat masa pakainya');
       assert.equal((await minta('/lama-c2/')).t['x-dari'], 'simpanan-basi'); await a.sampai(async () => (await kali('/lama-c2/')) === 1); await Promise.all(s);
+    });
+    if (LINUX) await uji('perayap yang masih antre tidak menahan pelayan yang ditutup', async () => {
+      const r = [1, 2, 3, 4].map((n) => minta(`/lama-e${n}/`, { tajuk: ahrefs }).then((x) => x.status, () => 'putus')); await tunggu(300);
+      const mulai = Date.now(); await a.padam(); assert.ok(Date.now() - mulai < 2500, `berhenti dalam ${Date.now() - mulai} ms`); assert.ok(!(await Promise.all(r)).includes('putus'), 'semuanya tetap dijawab');
     });
   }),
   kelompok('pantau', {}, async (a, uji) => {

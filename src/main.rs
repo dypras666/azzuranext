@@ -21,7 +21,7 @@ mod terus;
 use hyper::{server::conn::http1, service::service_fn};
 use hyper_util::rt::{TokioIo, TokioTimer};
 use std::{cell::Cell, io, path::Path, pin::{Pin, pin}, process::ExitCode, rc::Rc, task::{Context, Poll}, time::{Duration, Instant}};
-use tokio::{io::{AsyncRead, AsyncWrite, ReadBuf}, net::{TcpListener, TcpStream}, sync::Notify, task::{LocalSet, spawn_local}, time::{Sleep, sleep}};
+use tokio::{io::{AsyncRead, AsyncWrite, ReadBuf}, net::{TcpListener, TcpStream}, task::{LocalSet, spawn_local}, time::{Sleep, sleep}};
 
 const SAMBUNGAN_MAKS: usize = 512;
 /// Selama ini pembaca boleh berhenti mengambil jawabannya.
@@ -83,7 +83,7 @@ async fn jalan(a: atur::Atur) -> Result<(), String> {
     println!("azzuranext {} melayani {} di port {}: {} berkas statis, build {}", env!("CARGO_PKG_VERSION"), a.akar.display(), a.port, p.jumlah_berkas(), a.build);
     if a.lewat_penengah("/") { println!("middleware berlaku untuk semua halaman, jadi halaman tidak disimpan"); }
 
-    let (tutup, jumlah) = (Rc::new(Notify::new()), Rc::new(Cell::new(0usize)));
+    let jumlah = Rc::new(Cell::new(0usize));
     let sejak = Rc::new(Cell::new(Instant::now()));
     spawn_local(berkala(p.clone(), sejak.clone()));
     let mut henti = pin!(sinyal(p.clone(), sejak));
@@ -93,19 +93,19 @@ async fn jalan(a: atur::Atur) -> Result<(), String> {
         let _ = s.set_nodelay(true);
         batasi_antrean(&s);
         jumlah.set(jumlah.get() + 1);
-        let (p, tutup, jumlah) = (p.clone(), tutup.clone(), jumlah.clone());
+        let (p, mut tutup, jumlah) = (p.clone(), p.tutup.subscribe(), jumlah.clone());
         spawn_local(async move {
             let layani = service_fn(move |r| p.clone().layani(r));
             // Batas waktu ini juga berlaku saat sambungan menganggur. Lebih lama dari proxy di depan (90 detik) supaya bukan kita yang menutup duluan.
             let mut c = pin!(http1::Builder::new().timer(TokioTimer::new()).header_read_timeout(Duration::from_secs(120)).max_buf_size(65536).serve_connection(TokioIo::new(Sabar { s, batas: None }), layani));
-            let selesai = tokio::select! { _ = c.as_mut() => true, _ = tutup.notified() => false };
+            let selesai = tokio::select! { _ = c.as_mut() => true, _ = tutup.wait_for(|x| *x) => false };
             if !selesai { c.as_mut().graceful_shutdown(); let _ = c.await; }
             jumlah.set(jumlah.get() - 1);
         });
     }
     println!("menutup, menunggu {} sambungan selesai", jumlah.get());
     drop(dengar);
-    tutup.notify_waiters();
+    p.tutup.send_replace(true);
     let mulai = Instant::now();
     while jumlah.get() > 0 && mulai.elapsed() < Duration::from_secs(5) { sleep(Duration::from_millis(50)).await; }
     p.mesin.tutup().await;

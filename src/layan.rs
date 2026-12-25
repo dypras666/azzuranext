@@ -4,7 +4,7 @@ use crate::{angka::{Angka, tambah}, atur::{Asal, Atur, Kunci as Syarat, Terusan}
 use bytes::Bytes;
 use hyper::{HeaderMap, Method, Request, Response, StatusCode, Uri, Version, body::Incoming, header::{self, HeaderName, HeaderValue}, http::response::Parts};
 use std::{cell::{Cell, RefCell}, collections::{HashMap, HashSet, VecDeque}, convert::Infallible, rc::Rc, time::{Duration, Instant, UNIX_EPOCH}};
-use tokio::{sync::{Notify, Semaphore, oneshot}, task::{spawn_blocking, spawn_local}, time::{sleep_until, timeout}};
+use tokio::{sync::{Notify, Semaphore, oneshot, watch}, task::{spawn_blocking, spawn_local}, time::{sleep_until, timeout}};
 
 const DARI: HeaderName = HeaderName::from_static("x-dari");
 const CACHE_NEXT: HeaderName = HeaderName::from_static("x-nextjs-cache");
@@ -42,13 +42,14 @@ struct Umur { segar: u32, basi: u32, tanpa_kueri: bool }
 struct Laju { sela: Option<Duration>, berikut: Cell<Instant> }
 impl Laju {
     fn baru(per_menit: u32) -> Laju { Laju { sela: (per_menit > 0).then(|| Duration::from_secs(60) / per_menit), berikut: Cell::new(Instant::now()) } }
-    async fn giliran(&self) -> bool {
+    /// Begitu pelayan ditutup, yang masih antre langsung dilepas supaya tidak menahannya.
+    async fn giliran(&self, tutup: &watch::Sender<bool>) -> bool {
         let Some(sela) = self.sela else { return true };
         let t = self.berikut.get().max(Instant::now());
         if t.saturating_duration_since(Instant::now()) > Duration::from_secs(20) { return false; }
         self.berikut.set(t + sela);
-        sleep_until(t.into()).await;
-        true
+        let mut tanda = tutup.subscribe();
+        tokio::select! { _ = sleep_until(t.into()) => true, _ = tanda.wait_for(|x| *x) => false }
     }
     /// Giliran tanpa menunggu, untuk menyegarkan salinan yang ada.
     fn langsung(&self) -> bool {
@@ -74,6 +75,8 @@ pub struct Pelayan {
     laju: Laju,
     /// Jatah tersendiri untuk peta situs dan RSS, sama besarnya, supaya tetap baru walau perayap sedang ramai.
     laju_umpan: Laju,
+    /// Berisi true begitu pelayan mulai ditutup.
+    pub tutup: watch::Sender<bool>,
     /// Banyaknya foto yang boleh diambil dan dikecilkan bersamaan.
     ambil_foto: Semaphore,
     olah_foto: Semaphore,
@@ -128,7 +131,7 @@ impl Pelayan {
         let berkas = berkas::kumpul(&atur);
         let pantau = atur.pantau.clone().map(|a| Pantau::baru(a, simpanan.folder().join("pantauan")));
         let [laju, laju_umpan] = [(); 2].map(|_| Laju::baru(atur.jatah_bot));
-        let p = Rc::new(Pelayan { atur, berkas, simpanan, mesin, terus: Terus::default(), angka, terbang: Default::default(), tak_tersimpan: Default::default(), antre: Default::default(), ada_tugas: Notify::new(), pantau, laju, laju_umpan, ambil_foto: Semaphore::new(6), olah_foto: Semaphore::new(2) });
+        let p = Rc::new(Pelayan { atur, berkas, simpanan, mesin, terus: Terus::default(), angka, terbang: Default::default(), tak_tersimpan: Default::default(), antre: Default::default(), ada_tugas: Notify::new(), pantau, laju, laju_umpan, tutup: watch::Sender::new(false), ambil_foto: Semaphore::new(6), olah_foto: Semaphore::new(2) });
         spawn_local(p.clone().penyegar());
         p
     }
@@ -245,7 +248,7 @@ impl Pelayan {
             if !(temu.as_ref().map(|(x, _)| &x.isi).or(lama.as_ref()).is_some_and(|i| umpan(i)) && self.laju_umpan.langsung()) {
                 // halaman dari build sebelumnya sudah cukup untuk perayap
                 if let Some(i) = &lama { tambah(&self.angka.basi, 1); return khusus_bot(self.sajikan(i, "STALE", "simpanan-lama", t)); }
-                if !self.laju.giliran().await {
+                if !self.laju.giliran(&self.tutup).await {
                     // salinan yang sudah tua sekali masih lebih berguna daripada penolakan
                     if let Some((x, _)) = &temu && !x.hangus && !x.isi.ragu() && x.isi.status < 400 { tambah(&self.angka.basi, 1); return khusus_bot(self.sajikan(&x.isi, "STALE", "simpanan-basi", t)); }
                     tambah(&self.angka.ditolak, 1);
@@ -562,7 +565,7 @@ impl Pelayan {
     async fn ke_node(self: &Rc<Self>, p: Request<Incoming>) -> Response<Badan> {
         tambah(&self.angka.lewat, 1);
         let siapa = kunci::peminta(p.headers());
-        if siapa == Peminta::Perayap && !self.laju.giliran().await { tambah(&self.angka.ditolak, 1); return nanti(); }
+        if siapa == Peminta::Perayap && !self.laju.giliran(&self.tutup).await { tambah(&self.angka.ditolak, 1); return nanti(); }
         let (mut k, sisa) = p.into_parts();
         let (asli, cara, jalur) = (k.headers.clone(), k.method.clone(), k.uri.path().to_owned());
         tajuk::buang_hop(&mut k.headers);
@@ -733,6 +736,16 @@ mod uji {
         for x in [&[("host", "contoh.id")][..], &[("host", "[::1]:3000"), ("x-forwarded-proto", "https")], &[("host", "a.id"), ("x-forwarded-host", "b.id, c.id")]] { assert!(t(x), "{x:?}"); }
         let panjang = "a".repeat(2000);
         for x in [&[][..], &[("host", "")], &[("host", "a b")], &[("host", "a.id"), ("host", "b.id")], &[("host", &panjang)], &[("host", "a.id"), ("x-forwarded-host", &panjang)], &[("host", "a.id"), ("x-forwarded-host", "a/?x")]] { assert!(!t(x)); }
+    }
+    #[test]
+    fn perayap_yang_antre_dilepas_saat_ditutup() {
+        tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
+            let (l, tutup, mulai) = (Laju::baru(6), watch::Sender::new(false), Instant::now());
+            assert!(l.giliran(&tutup).await, "yang pertama tidak menunggu");
+            let ((), kedua) = tokio::join!(async { tokio::time::sleep(Duration::from_millis(50)).await; tutup.send_replace(true); }, l.giliran(&tutup));
+            assert!(!kedua && mulai.elapsed() < Duration::from_secs(5));
+            assert!(!l.giliran(&tutup).await, "yang datang belakangan juga tidak menunggu");
+        });
     }
     #[test]
     fn jenis_jawaban() {
