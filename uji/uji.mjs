@@ -409,9 +409,9 @@ const semua = [
     });
     await uji('build baru tidak memakai simpanan build lama', async () => { await a.padam(); a.tulis('.next/BUILD_ID', 'uji2'); await a.nyala(); assert.equal((await minta('/lama/')).t['x-dari'], 'node'); assert.equal(readdirSync(join(a.dir, '.next/cache/azzuranext')).filter((x) => x.length === 12).length, 1); });
     await uji('BUILD_ID yang sama dengan deploymentId lain juga build baru', async () => {
-      const f = '.next/required-server-files.json', { config } = JSON.parse(readFileSync(join(a.dir, f)));
-      const dari = async (deploymentId) => { await tunggu(300); await a.padam(); a.tulis(f, { config: { ...config, deploymentId } }); await a.nyala(); return (await minta('/lama/')).t['x-dari']; };
-      assert.deepEqual([await dari(''), await dari('satu'), await dari('satu'), await dari('dua')], ['simpanan', 'node', 'simpanan', 'node']);
+      const f = '.next/routes-manifest.json', rute = JSON.parse(readFileSync(join(a.dir, f)));
+      const dari = async (deploymentId) => { await tunggu(300); await a.padam(); a.tulis(f, { ...rute, deploymentId }); await a.nyala(); return (await minta('/lama/')).t['x-dari']; };
+      assert.deepEqual([await dari(), await dari('satu'), await dari('satu'), await dari('dua')], ['simpanan', 'node', 'simpanan', 'node']);
     });
   }),
   kelompok('tinggal', { serentak: 1 }, async (a, uji) => {

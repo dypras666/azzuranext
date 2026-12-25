@@ -182,9 +182,9 @@ impl Atur {
         let mut build = fs::read_to_string(dist.join("BUILD_ID")).map_err(|_| format!("{} bukan hasil build Next.js: BUILD_ID tidak ada", akar.display()))?.trim().to_owned();
         let wajib = json(&dist.join("required-server-files.json"))?.ok_or("required-server-files.json tidak ada. Build dengan output: 'standalone' dulu")?;
         let konfig = &wajib["config"];
-        // dengan `deploymentId`, BUILD_ID dari Next.js 16 sama di semua build
-        if let Some(d) = konfig["deploymentId"].as_str().filter(|d| !d.is_empty()) { build = format!("{build} {d}"); }
         let rute = json(&dist.join("routes-manifest.json"))?.ok_or("routes-manifest.json tidak ada")?;
+        // Dengan `deploymentId`, BUILD_ID dari Next.js 16 sama di semua build. Yang di required-server-files.json bisa dikosongkan Next.
+        if let Some(d) = rute["deploymentId"].as_str() { build = format!("{build} {d}"); }
 
         let (mut syarat, mut pakai_host) = (vec![], false);
         let semua = [&rute["redirects"], &rute["headers"], &rute["rewrites"], &rute["rewrites"]["beforeFiles"], &rute["rewrites"]["afterFiles"], &rute["rewrites"]["fallback"]];
