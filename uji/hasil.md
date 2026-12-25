@@ -214,9 +214,9 @@ Semua pelayan menerima permintaan yang sama pada saat yang sama. Waktu tunggu di
 
 | Uji | Tempat | Lulus |
 |---|---|---|
-| Unit | Windows | 50 / 50 |
-| Dari luar | STB | 96 / 96 |
-| Dari luar | Windows | 91 / 91 |
+| Unit | Windows | 51 / 51 |
+| Dari luar | STB | 98 / 98 |
+| Dari luar | Windows | 93 / 93 |
 | Permintaan yang diputar ulang | STB | 1.770 / 1.770 |
 
 | Dibandingkan dengan Next.js asli | Jumlah |
