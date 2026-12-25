@@ -81,7 +81,7 @@ impl Mesin {
         let mut c = Command::new(&a.node);
         c.args(&a.opsi_node).arg(&self.skrip).current_dir(&a.akar).envs(a.lingkungan.iter().map(|(k, v)| (k, v)))
             .env("PORT", port.to_string()).env("HOSTNAME", "127.0.0.1").env("AZN_AKAR", &a.akar).env("AZN_DIST", &a.nama_dist).env("AZN_KODE", &self.kode)
-            .env("AZN_SEBELUM", serde_json::Value::from(a.sebelum.clone()).to_string())
+            .env("AZN_SEBELUM", serde_json::Value::from(a.sebelum.clone()).to_string()).env("AZN_TAMBAL", if a.tambal { "1" } else { "0" })
             .stdin(Stdio::null()).kill_on_drop(true);
         // Bekas olah gambar segera dikembalikan ke sistem. Tanpa ini RAM Node membengkak sekitar dua kali lipat.
         for (k, v) in [("MALLOC_ARENA_MAX", "1"), ("MALLOC_TRIM_THRESHOLD_", "131072"), ("MALLOC_MMAP_THRESHOLD_", "131072"), ("VIPS_CONCURRENCY", "1"), ("UV_THREADPOOL_SIZE", "2")] { if std::env::var_os(k).is_none() && !a.lingkungan.iter().any(|x| x.0 == k) { c.env(k, v); } }
@@ -112,6 +112,8 @@ impl Mesin {
                 let n = self.gagal.get().min(5);
                 self.gagal.set(n + 1);
                 eprintln!("{e}");
+                // jaga-jaga kalau penyebabnya kode jadi yang rusak: percobaan berikutnya memuat dari berkas aslinya
+                let _ = std::fs::remove_dir_all(&self.kode);
                 // pengganti yang gagal tidak mengganggu Node yang masih melayani
                 if !mengganti || !self.siap() { *self.keadaan.borrow_mut() = Keadaan::Rusak(Instant::now() + DETIK * (1 << n)); self.kabar.notify_waiters(); }
                 return;

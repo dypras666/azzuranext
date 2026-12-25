@@ -3,7 +3,7 @@
 import http from 'node:http';
 import net from 'node:net';
 import { spawn } from 'node:child_process';
-import { mkdtempSync, mkdirSync, writeFileSync, copyFileSync, rmSync, readdirSync, statSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, copyFileSync, rmSync, readdirSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { crc32, deflateSync, gunzipSync } from 'node:zlib';
@@ -350,11 +350,70 @@ const semua = [
         await tunda(1100); assert.equal(await c.get(kunci('/index'), H), null, 'lewat umur disusun ulang');
         const f = { kind: 'FETCH', data: { body: 'x' }, revalidate: 1 }; await c.set('f', f, { fetchCache: true }); await tunda(1100); assert.equal(await new K({}).get('f', F), null, 'hasil fetch yang lewat umur diambil baru'); await c.set('f', f, { fetchCache: true }); assert.equal((await new K({}).get('f', { ...F, revalidate: 60 })).value, f, 'dibagi antar-objek');
         for (let i = 0; i < 40; i++) await c.set('b' + i, { kind: 'FETCH', data: { body: 'x'.repeat(1 << 18) } }, { fetchCache: true });
-        let n = 0; for (let i = 0; i < 40; i++) if (await c.get('b' + i, F)) n++; assert.ok(n >= 6 && n <= 8, 'terbatas 4 MB: ' + n);
+        let n = 0; for (let i = 0; i < 40; i++) if (await c.get('b' + i, F)) n++; assert.ok(n >= 6 && n <= 8, 'terbatas 2 MB: ' + n);
         await c.set('raksasa', { kind: 'FETCH', data: { body: 'x'.repeat(3 << 20) } }, { fetchCache: true }); assert.equal(await c.get('raksasa', F), null); await c.set('b39', null, {}); assert.equal(await c.get('b39', F), null);
         await c.revalidateTag(['a']); assert.equal(await c.get('b38', F), null); assert.deepEqual(globalThis.tagTerakhir, ['a']); assert.equal(sinyal, process.platform === 'win32' ? 0 : 1);
       })().catch((e) => { console.error(e); process.exit(1); });`);
     await uji('handler simpanan Next', () => new Promise((ya, tidak) => { let l = ''; const p = spawn(process.execPath, [join(a.dir, 'coba.cjs')], { env: { ...process.env, AZN_AKAR: a.dir, AZN_DIST: '.next' } }); p.stderr.on('data', (d) => { l += d; }); p.on('close', (k) => (k ? tidak(new Error(l)) : ya())); }));
+  }),
+  // Pemuat modul hemat, dijalankan langsung beberapa kali dengan modul palsu.
+  kelompok('muat', {}, async (a, uji) => {
+    const N = 'node_modules/next/dist/', K = 'kode/paket', salin = (f) => copyFileSync(new URL('../src/' + f, import.meta.url), join(a.dir, f)), BESAR = `// ${'x'.repeat(120000)}\n`;
+    for (const f of ['muat.cjs', 'tambal.cjs']) salin(f);
+    a.tulis('node_modules/next/package.json', { name: 'next', version: '16.9.9', main: 'index.js' });
+    a.tulis(N + 'server/besar.js', "exports.huruf = 'a – \\\\– “b” 😀'; exports.susul = () => import('./susul.mjs'); exports.di = [__filename === module.filename, require.resolve('./dalam.js') === __dirname + require('node:path').sep + 'dalam.js', this === exports];" + BESAR);
+    a.tulis(N + 'server/dalam.js', 'exports.n = 1;'); a.tulis(N + 'server/susul.mjs', 'export default 7;'); a.tulis(N + 'server/rusak.js', 'exports.a = ;'); a.tulis(N + 'server/esm.js', 'export default 5;');
+    a.tulis(N + 'trace.js', "globalThis.dimuat = (globalThis.dimuat || 0) + 1; exports.__esModule = true; exports.jejak = () => 'ok';");
+    a.tulis('node_modules/lain/index.js', 'module.exports = String.raw`é–\\u`;');
+    a.tulis('coba.cjs', `
+      const Modul = require('node:module'), path = require('node:path'), p = new Modul(__dirname + '/server.js'), S = path.sep; p.filename = path.join(__dirname, 'server.js'); p.paths = Modul._nodeModulePaths(__dirname);
+      const terpasang = [], tambal = { versi: 'uji', pasang: (isi, f) => (f.endsWith('dalam.js') ? [isi.replace('1', '2'), ['coba']] : [isi, []]), sudah: (d) => terpasang.push(...d) };
+      const catat = require('./muat.cjs')({ akar: p, dist: path.join(__dirname, '.next') + S, next: path.join(__dirname, 'node_modules/next/dist') + S, kode: path.join(__dirname, 'kode'), tambal });
+      const b = p.require('next/dist/server/besar.js'), dari = b && Modul._cache[path.join(__dirname, 'node_modules/next/dist/server/besar.js')], t = dari.require('../trace'), awal = globalThis.dimuat ?? 0;
+      let galat = ''; try { dari.require('./rusak.js'); } catch (e) { galat = e.name; }
+      b.susul().then((s) => { const h = { huruf: b.huruf, di: b.di, susul: s.default, dalam: dari.require('./dalam').n, esm: dari.require('./esm.js').default, lain: p.require('lain'), galat, tunda: [awal, t.__esModule, globalThis.dimuat ?? 0, t.jejak(), 'jejak' in t, Object.keys(t).includes('jejak'), globalThis.dimuat], terpasang }; catat(); console.log(JSON.stringify(h)); });`);
+    const jalan = () => new Promise((ya) => { let l = ''; const p = spawn(process.execPath, [join(a.dir, 'coba.cjs')]); for (const s of [p.stdout, p.stderr]) s.on('data', (d) => { l += d; }); p.on('close', () => ya(l.trim())); });
+    const harap = (dari) => JSON.stringify({ huruf: 'a – \\– “b” 😀', di: [true, true, true], susul: 7, dalam: 2, esm: 5, lain: 'é–\\u', galat: 'SyntaxError', tunda: [0, true, 0, 'ok', true, true, 1], terpasang: dari ? ['coba'] : [] });
+    const paket = () => statSync(join(a.dir, K)).mtimeMs, rusakkan = (f) => { const b = readFileSync(join(a.dir, K)); writeFileSync(join(a.dir, K), f(b)); };
+    await uji('modul dimuat seperti biasa, lalu dari paketnya', async () => {
+      assert.equal(await jalan(), harap(false)); const m = paket(); assert.equal(await jalan(), harap(true)); assert.equal(paket(), m, 'paket yang lengkap tidak ditulis ulang');
+    });
+    await uji('paket yang rusak atau tertinggal tidak dipakai', async () => {
+      rusakkan((b) => b.fill(0, 0, b.length >> 1)); assert.equal(await jalan(), harap(true), 'hanya yang rusak dimuat dari berkasnya'); assert.equal(await jalan(), harap(true));
+      rusakkan((b) => b.subarray(0, 5000)); assert.equal(await jalan(), harap(false), 'terpotong'); assert.equal(await jalan(), harap(true));
+      a.tulis(N + 'server/susul.mjs', 'export default 8;'); a.tulis('node_modules/lain/index.js', "module.exports = 'baru';"); a.tulis(N + 'server/dalam.js', 'exports.n = 1000;');
+      const h = JSON.parse(await jalan()); assert.deepEqual([h.susul, h.lain, h.dalam], [8, 'baru', 2000]);
+      a.tulis('node_modules/next/package.json', { name: 'next', version: '17.0.0', main: 'index.js' }); assert.deepEqual(JSON.parse(await jalan()).tunda, [1, true, 1, 'ok', true, true, 1], 'versi lain tidak ditunda');
+    });
+  }),
+  // Tambalan Next: pola yang cocok diganti, yang tidak cocok dibiarkan, dan pengganti fungsi bawaan harus menjawab sama.
+  kelompok('tambal', {}, async (a, uji) => {
+    copyFileSync(new URL('../src/tambal.cjs', import.meta.url), join(a.dir, 'tambal.cjs'));
+    a.tulis('coba.cjs', `
+      const assert = require('node:assert/strict'), { tambal, bawaan } = require('./tambal.cjs'), T = tambal({ require }), log = []; console.log = (...x) => log.push(x.join(' '));
+      const F = '/x/next/dist/server/lib/incremental-cache/index.js', isi = 'hasCustomCacheHandler; const itemSize = JSON.stringify(data).length;\\n if (ctx.fetchCache && itemSize > 2 * 1024) {} return crypto1.createHash("sha256").update(s).digest("hex")';
+      assert.deepEqual(T.pasang(isi, F), [isi.replace('JSON.stringify(data).length', '(this.hasCustomCacheHandler ? 0 : JSON.stringify(data).length)').replace(/return .*/, 'return __azn.sidik(s)'), ['ukuran', 'sidik']]);
+      assert.deepEqual(T.pasang(isi, '/x/lain.js'), [isi, []]); assert.equal(log.length, 0);
+      assert.deepEqual(T.pasang('hasCustomCacheHandler', F), ['hasCustomCacheHandler', ['!ukuran', '!sidik']]); assert.equal(log.length, 2); assert.equal(JSON.stringify({ kind: 'APP_PAGE', rscData: 1 }), '', 'cadangan ukuran'); assert.equal(JSON.stringify({ kind: 'FETCH' }), '{"kind":"FETCH"}');
+      assert.equal(__azn.sidik('abc'), require('node:crypto').createHash('sha256').update('abc').digest('hex'));
+      const asli = structuredClone, tgl = Object.fromEntries(['toLocaleDateString', 'toLocaleTimeString', 'toLocaleString'].map((k) => [k, Date.prototype[k]])); bawaan(); assert.notEqual(structuredClone, asli);
+      const pola = { a: [1, { b: null, c: undefined, d: -0 }], e: 'x', f: { g: [] } }; pola.diri = pola; pola.f.lagi = pola.a;
+      for (const x of [pola, [], 5, 'teks', null, new Date(5), new Map([[1, { a: 1 }]]), new Uint8Array([1, 2]), Object.assign([1], { x: 2 }), [, 1], /a/g]) { const y = structuredClone(x); assert.deepStrictEqual(y, asli(x)); if (x && typeof x === 'object') assert.notEqual(y, x); }
+      const k = structuredClone(pola); assert.equal(k.f.lagi, k.a); assert.equal(k.diri, k);
+      for (const x of [() => 1, { a: Symbol('x') }, { f() {} }]) assert.throws(() => structuredClone(x), { name: 'DataCloneError' });
+      const d = new Date('2020-01-02T03:04:05Z'), coba = (f, o) => { try { return f.apply(d, o); } catch (e) { return e.name; } };
+      for (const k of Object.keys(tgl)) for (const o of [[], ['id-ID'], ['id-ID', { day: 'numeric', month: 'long', year: 'numeric' }], ['id-ID', { hour: '2-digit', minute: '2-digit' }], ['en-US', { dateStyle: 'full' }], ['id-ID', { timeZone: 'Asia/Jakarta' }], [undefined, { weekday: 'long' }]]) for (let i = 0; i < 2; i++) assert.equal(coba(d[k], o), coba(tgl[k], o), k + JSON.stringify(o));
+      assert.equal(new Date(NaN).toLocaleDateString('id-ID', { day: 'numeric' }), 'Invalid Date'); assert.throws(() => d.toLocaleDateString('bukan bahasa', { day: 'numeric' }), RangeError);
+      (async () => {
+        const isi = Buffer.from('{"a":"é–"}'), D = { headers: { 'content-type': 'application/json', 'x-a': '1' }, status: 200, url: 'http://192.0.2.1/a', azn: { isi, ascii: false }, body: isi.toString('base64') }, r = () => __azn.jawab(D);
+        assert.deepEqual(await r().json(), { a: 'é–' }); assert.equal(await r().text(), isi.toString()); assert.ok(r() instanceof Response); assert.deepEqual([r().status, r().ok, r().headers.get('x-a'), r().url, r().bodyUsed, r().type], [200, true, '1', D.url, false, 'default']);
+        assert.deepEqual(Buffer.from(await r().arrayBuffer()), isi); assert.deepEqual(await r().clone().json(), { a: 'é–' }); const x = r(); await x.text(); assert.equal(x.bodyUsed, true); await assert.rejects(x.json(), TypeError); await assert.rejects(x.text(), TypeError);
+        const y = r(); assert.equal((await new Response(y.body).text()), isi.toString()); const s = __azn.jawab({ headers: {}, status: 201, body: isi.toString('base64') }); assert.equal(s.status, 201); assert.equal(await s.text(), isi.toString());
+      })().catch((e) => { console.error(e); process.exit(1); });`);
+    await uji('tambalan Next', () => new Promise((ya, tidak) => { let l = ''; const p = spawn(process.execPath, [join(a.dir, 'coba.cjs')]); p.stderr.on('data', (d) => { l += d; }); p.on('close', (k) => (k ? tidak(new Error(l)) : ya())); }));
+  }),
+  kelompok('polos', { tambal: false }, async (a, uji) => {
+    await a.nyala(); await uji('semua tambalan bisa dimatikan', async () => { assert.equal((await a.minta('/isr1/')).status, 200); assert.equal((await a.hitung()).compress, false); });
   }),
 ];
 await Promise.all(semua);

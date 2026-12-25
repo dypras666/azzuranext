@@ -100,6 +100,8 @@ pub struct Atur {
     pub build: String,
     pub basis: String,
     pub garis_miring: bool,
+    /// Tambalan hemat untuk Next.js (tambal.cjs) dan pemuat modulnya (muat.cjs).
+    pub tambal: bool,
     pub gambar_jalur: String,
     pub gambar_format: Vec<String>,
     /// Aturan foto yang bisa diolah tanpa Node. None berarti semuanya lewat Node.
@@ -136,7 +138,7 @@ impl Atur {
         let akar = akar.to_str().and_then(|s| s.strip_prefix(r"\\?\")).map(PathBuf::from).unwrap_or(akar);
         let s = json(&akar.join("azzuranext.json"))?.unwrap_or(Value::Null);
         if !s.is_null() && !s.is_object() { return Err("azzuranext.json harus berupa objek".into()); }
-        const KENAL: [&str; 21] = ["dist", "node", "opsiNode", "lingkungan", "sebelum", "simpan", "teruskan", "hilang", "tidur", "tunda", "batasRam", "batasDisk", "serentak", "serentakBot", "segarBot", "arsip", "jatahBot", "pantau", "gambar", "folderSimpanan", "alamat"];
+        const KENAL: [&str; 22] = ["dist", "node", "opsiNode", "lingkungan", "sebelum", "simpan", "teruskan", "hilang", "tidur", "tunda", "batasRam", "batasDisk", "serentak", "serentakBot", "segarBot", "arsip", "jatahBot", "pantau", "gambar", "tambal", "folderSimpanan", "alamat"];
         if let Some(k) = s.as_object().and_then(|o| o.keys().find(|k| !KENAL.contains(&k.as_str()))) { return Err(format!("azzuranext.json: setelan \"{k}\" tidak dikenal")); }
         let angka = |k: &str, bawaan: u64| -> Result<u64, String> { match &s[k] { Value::Null => Ok(bawaan), v => v.as_u64().ok_or(format!("azzuranext.json: \"{k}\" harus angka bulat")) } };
         let asal = |k: &str, v: &Value| -> Result<Asal, String> { v.as_str().and_then(Asal::baca).ok_or(format!("azzuranext.json: \"{k}\" harus alamat server, misalnya https://www.contoh.id")) };
@@ -215,7 +217,8 @@ impl Atur {
 
         let tajuk: Vec<_> = rute["headers"].as_array().into_iter().flatten().filter_map(|a| a["source"].as_str()).map(Pola::baca).collect();
         let gambar_jalur = konfig["images"]["path"].as_str().unwrap_or("/_next/image").trim_end_matches('/').to_owned();
-        let olah = match &s["gambar"] { Value::Null | Value::Bool(true) => true, Value::Bool(false) => false, _ => return Err("azzuranext.json: \"gambar\" harus true atau false".into()) };
+        let nyala = |k: &str| match &s[k] { Value::Null | Value::Bool(true) => Ok(true), Value::Bool(false) => Ok(false), _ => Err(format!("azzuranext.json: \"{k}\" harus true atau false")) };
+        let (olah, tambal) = (nyala("gambar")?, nyala("tambal")?);
         // tajuk tambahan dari next.config hanya bisa dipasang Next sendiri
         let foto = if olah && !tajuk.iter().any(|p| p.kena(&gambar_jalur)) && konfig["experimental"]["imgOptSafeMode"]["nextImage"] != true { foto::Aturan::baca(&konfig["images"]) } else { None };
 
@@ -235,7 +238,7 @@ impl Atur {
             segar_bot: angka("segarBot", 3600)?.min(31536000) as u32,
             arsip: angka("arsip", 0)?.min(2592000) as u32, jatah_bot: angka("jatahBot", 0)?.min(6000) as u32, pantau,
             simpanan, build, basis, garis_miring,
-            gambar_jalur,
+            tambal, gambar_jalur,
             gambar_format: daftar(&konfig["images"]["formats"]), foto,
             i18n: !konfig["i18n"].is_null(),
             syarat, pakai_host,

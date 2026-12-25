@@ -1,0 +1,49 @@
+// Dibuat oleh azzuranext setiap kali mulai. Menyalakan server Next.js standalone dengan setelan hemat:
+// simpanan, ETag, dan gzip sudah diurus pelayan di depan, jadi Node cukup menyusun halaman.
+'use strict';
+const Modul = require('node:module'), fs = require('node:fs'), http = require('node:http'), path = require('node:path'), { pathToFileURL } = require('node:url');
+const akar = fs.realpathSync(process.env.AZN_AKAR), dist = fs.realpathSync(path.join(akar, process.env.AZN_DIST)) + path.sep, kode = process.env.AZN_KODE, MULAI = 'next/dist/server/lib/start-server';
+process.env.NODE_ENV = 'production';
+process.env.NEXT_TELEMETRY_DISABLED ??= '1';
+process.chdir(akar);
+const { config: atur } = JSON.parse(fs.readFileSync(dist + 'required-server-files.json', 'utf8'));
+atur.distDir = './' + process.env.AZN_DIST;
+Object.assign(atur, { compress: false, generateEtags: false, cacheMaxMemorySize: Math.min(atur.cacheMaxMemorySize ?? 8388608, 8388608) });
+atur.experimental = { ...atur.experimental, isrFlushToDisk: false, preloadEntriesOnStart: false, imgOptConcurrency: 1, imgOptOperationCache: false };
+
+// Modul Next.js diminta atas nama server.js, sama seperti aslinya.
+const pangkal = new Modul(path.join(akar, 'server.js'));
+pangkal.filename = pangkal.id;
+pangkal.paths = Modul._nodeModulePaths(akar);
+const milikSendiri = !atur.cacheHandler;
+if (milikSendiri) atur.cacheHandler = path.join(__dirname, 'ingat.cjs');
+let catat;
+if (process.env.AZN_TAMBAL === '0') {
+  Modul.enableCompileCache?.(kode);
+  catat = () => Modul.flushCompileCache?.();
+} else {
+  const next = path.join(Modul._resolveFilename(MULAI, pangkal), '../../..') + path.sep, { tambal, bawaan } = require('./tambal.cjs');
+  bawaan();
+  // Tambalannya mengandalkan ingat.cjs, jadi situs yang membawa cacheHandler sendiri memakai kode Next.js apa adanya.
+  catat = require('./muat.cjs')({ akar: pangkal, dist, next, kode, tambal: milikSendiri ? tambal(pangkal) : tambal() });
+}
+// Kode jadinya ditulis sekali per build, setelah halaman-halaman utama sempat dijalankan.
+setTimeout(catat, (process.env.AZN_CATAT || 120) * 1000).unref();
+process.on('exit', (k) => { if (k !== 1) catat(); });
+
+async function nyalakan() {
+  for (const m of JSON.parse(process.env.AZN_SEBELUM || '[]')) await import(m.startsWith('file:') ? m : pathToFileURL(path.resolve(akar, m)).href);
+  // Halaman yang disusun selagi server data gagal ditandai, supaya tidak menggantikan salinan yang bagus.
+  let gagal = 0;
+  const ambil = globalThis.fetch, { emit } = http.Server.prototype, { writeHead } = http.ServerResponse.prototype;
+  globalThis.fetch = async (...a) => {
+    try { const r = await ambil(...a); if (r.status >= 500 || r.status === 429) gagal++; return r; } catch (e) { gagal++; throw e; }
+  };
+  http.Server.prototype.emit = function (nama, q, r) { if (nama === 'request') r.gagalAwal = gagal; return emit.apply(this, arguments); };
+  http.ServerResponse.prototype.writeHead = function (...a) { if (this.gagalAwal !== undefined && this.gagalAwal !== gagal && !this.headersSent) this.setHeader('x-azn-ragu', '1'); return writeHead.apply(this, a); };
+  process.env.__NEXT_PRIVATE_STANDALONE_CONFIG = JSON.stringify(atur);
+  pangkal.require('next');
+  const { startServer } = pangkal.require(MULAI);
+  await startServer({ dir: akar, isDev: false, config: atur, hostname: '127.0.0.1', port: Number(process.env.PORT), allowRetry: false });
+}
+nyalakan().catch((e) => { console.error(e); process.exit(1); });
