@@ -25,6 +25,16 @@ Setelah aplikasi dibangun ulang, gambar yang sudah jadi langsung dipakai lagi. H
 
 Next.js tidak lagi menulis simpanannya sendiri ke disk. `revalidateTag` dan `revalidatePath` di aplikasi tetap berfungsi.
 
+### Node
+
+Berkas Next.js tidak disentuh. Saat dimuat, modulnya diringankan di RAM:
+
+- Bagian yang tidak dipakai saat melayani, seperti pemeriksa setelan dan alat build, tidak ikut dimuat.
+- Modul yang dipakai disimpan di satu berkas bersama kode jadinya, jadi menyala lagi butuh sekitar separuh CPU.
+- Langkah yang berulang saat menyusun halaman dipangkas. Isi halamannya tetap sama byte demi byte.
+
+Tiap tambalan hanya dipasang kalau kodenya persis yang dikenal (Next.js 16.5). Di versi lain bagian itu berjalan seperti aslinya, dan log menyebut tambalan mana yang tidak cocok. Aplikasi yang memakai `cacheHandler` sendiri tidak ditambal. `"tambal": false` mematikan semuanya.
+
 ### Gambar
 
 Aturan `images` di `next.config` tetap berlaku: ukuran, mutu, `remotePatterns`, umur simpanan, dan penolakannya sama dengan Next.js. Hasilnya WebP, atau JPEG untuk peminta yang tidak mengenal WebP. JPEG dan PNG dikecilkan sambil dibaca, jadi foto besar pun hanya butuh beberapa MB RAM.
@@ -101,6 +111,7 @@ Semua grafik dan tabel angkanya ada di [uji/hasil.md](uji/hasil.md).
 | `batasRam` | `256` | Node diganti yang baru kalau RAM-nya melewati ini (MB) |
 | `batasDisk` | `500` | Batas simpanan (MB). Yang paling lama tidak dibuka dibuang dulu. Salinan dari build sebelumnya boleh menambah separuhnya lagi, paling lama 30 hari |
 | `gambar` | `true` | Gambar dikecilkan di Rust. `false` berarti semuanya lewat Node |
+| `tambal` | `true` | Next.js diringankan saat dimuat. `false` berarti dijalankan apa adanya |
 | `serentak`, `serentakBot` | `6`, `2` | Permintaan ke Node yang boleh jalan bersamaan |
 | `segarBot` | `3600` | Mesin pencari baru memicu penyusunan ulang kalau salinannya lebih tua dari ini (detik) |
 | `jatahBot` | `0` | Halaman baru per menit untuk semua perayap. Selebihnya menunggu giliran atau dijawab 429. `0` berarti tanpa batas |

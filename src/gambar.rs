@@ -666,6 +666,11 @@ impl Png<'_> {
     }
     /// Menjabarkan satu baris yang sudah lurus menjadi RGBA 8 bit. `false` kalau ada yang tembus pandang.
     fn jabarkan(&self, b: &[u8], ke: &mut [u8]) -> bool {
+        match (self.warna, self.dalam, self.kunci) {
+            (6, 8, _) => { ke.copy_from_slice(b); return b.chunks_exact(4).fold(255, |a, c| a & c[3]) == 255; }
+            (2, 8, None) => { for (k, c) in ke.chunks_exact_mut(4).zip(b.chunks_exact(3)) { k.copy_from_slice(&[c[0], c[1], c[2], 255]); } return true; }
+            _ => {}
+        }
         let mut padat = 255;
         let nilai = |i: usize| -> u16 {
             match self.dalam { 16 => u16::from_be_bytes([b[i * 2], b[i * 2 + 1]]), 8 => b[i] as u16, d => (b[i * d / 8] >> (8 - d - i * d % 8)) as u16 & ((1 << d) - 1) }
@@ -674,8 +679,6 @@ impl Png<'_> {
         let delapan = |x: u16| ((x >> turun) * kali) as u8;
         for (x, k) in ke.chunks_exact_mut(4).enumerate() {
             let c: [u8; 4] = match self.warna {
-                2 if self.dalam == 8 && self.kunci.is_none() => [b[x * 3], b[x * 3 + 1], b[x * 3 + 2], 255],
-                6 if self.dalam == 8 => [b[x * 4], b[x * 4 + 1], b[x * 4 + 2], b[x * 4 + 3]],
                 3 => self.palet.get(nilai(x) as usize).copied().unwrap_or([0, 0, 0, 255]),
                 0 => { let v = nilai(x); let g = delapan(v); [g, g, g, if self.kunci.is_some_and(|k| k[0] == v) { 0 } else { 255 }] }
                 4 => { let g = delapan(nilai(x * 2)); [g, g, g, delapan(nilai(x * 2 + 1))] }
@@ -691,17 +694,27 @@ impl Png<'_> {
 
 /// Mengembalikan baris PNG yang disaring terhadap tetangganya ke nilai aslinya. `n` byte per titik.
 fn luruskan(saring: u8, b: &mut [u8], atas: &[u8], n: usize) -> bool {
+    match n { 1 => lurus::<1>(saring, b, atas), 2 => lurus::<2>(saring, b, atas), 3 => lurus::<3>(saring, b, atas), 4 => lurus::<4>(saring, b, atas), 6 => lurus::<6>(saring, b, atas), _ => lurus::<8>(saring, b, atas) }
+}
+/// Semua byte satu titik dihitung bersamaan dalam larik berukuran tetap, supaya kompilator menjadikannya satu perintah SIMD.
+fn lurus<const N: usize>(saring: u8, b: &mut [u8], atas: &[u8]) -> bool {
+    let (mut kiri, mut serong) = ([0i16; N], [0i16; N]);
+    let mut jalan = |ramal: fn(i16, i16, i16) -> i16| for (b, t) in b.chunks_exact_mut(N).zip(atas.chunks_exact(N)) {
+        let t: [i16; N] = std::array::from_fn(|k| t[k] as i16);
+        kiri = std::array::from_fn(|k| (b[k] as i16 + ramal(kiri[k], t[k], serong[k])) & 255);
+        for k in 0..N { b[k] = kiri[k] as u8; }
+        serong = t;
+    };
     match saring {
         0 => {}
-        1 => for i in n..b.len() { b[i] = b[i].wrapping_add(b[i - n]); },
+        1 => jalan(|a, _, _| a),
         2 => for (x, a) in b.iter_mut().zip(atas) { *x = x.wrapping_add(*a); },
-        3 => for i in 0..b.len() { let kiri = if i >= n { b[i - n] as u16 } else { 0 }; b[i] = b[i].wrapping_add(((kiri + atas[i] as u16) / 2) as u8); },
-        4 => for i in 0..b.len() {
-            let (a, c) = if i >= n { (b[i - n] as i32, atas[i - n] as i32) } else { (0, 0) };
-            let t = atas[i] as i32;
+        3 => jalan(|a, t, _| (a + t) >> 1),
+        4 => jalan(|a, t, c| {
             let (pa, pb, pc) = ((t - c).abs(), (a - c).abs(), (a + t - 2 * c).abs());
-            b[i] = b[i].wrapping_add(if pa <= pb && pa <= pc { a } else if pb <= pc { t } else { c } as u8);
-        },
+            let lain = if pb <= pc { t } else { c };
+            if pa <= pb && pa <= pc { a } else { lain }
+        }),
         _ => return false,
     }
     true
@@ -752,7 +765,11 @@ fn bongkar_png(p: &Png, tugas: &Tugas, alfa: bool) -> Result<Option<Gambar>, Bat
         if !luruskan(saring, &mut kini[1..], &atas[1..], (titik / 8).max(1)) { return Err(Batal::Rusak); }
         if !p.jabarkan(&kini[1..], &mut rgba) && !alfa { return Ok(None); }
         // SAFETY: tempat() menunjuk satu baris penuh, paling sedikit selebar gambar asalnya
-        ke_ycc(&rgba, bidang.iter_mut().map(|b| unsafe { std::slice::from_raw_parts_mut(b.tempat(0), p.lebar) }).collect());
+        let mut b = bidang.iter_mut().map(|b| unsafe { std::slice::from_raw_parts_mut(b.tempat(0), p.lebar) });
+        if let (Some(y), Some(cb), Some(cr)) = (b.next(), b.next(), b.next()) {
+            ke_ycc(&rgba, y, cb, cr);
+            if let (Some(a), Some(aw)) = (b.next(), b.next()) { kalikan_alfa(&rgba, [y, cb, cr, a, aw]); }
+        }
         bidang.iter_mut().for_each(|b| b.maju(1));
         swap(&mut kini, &mut atas);
     }
@@ -771,16 +788,23 @@ fn bongkar_png(p: &Png, tugas: &Tugas, alfa: bool) -> Result<Option<Gambar>, Bat
     Ok(Some(Gambar { terang: arah.pasang(y), warna: (!abu).then(|| [arah.pasang(u), arah.pasang(v)]), tembus: a.map(|a| arah.pasang(a)), icc: p.icc.clone() }))
 }
 
-/// Satu baris RGBA ke Y, Cb, Cr (dan alfa untuk terang serta warna), rentang penuh seperti JPEG. Kalau ada alfa, warnanya dikalikan alfa dulu.
-fn ke_ycc(rgba: &[u8], mut b: Vec<&mut [u8]>) {
+/// Satu baris RGBA ke Y, Cb, Cr rentang penuh seperti JPEG.
+fn ke_ycc(rgba: &[u8], y: &mut [u8], cb: &mut [u8], cr: &mut [u8]) {
+    for (((c, y), cb), cr) in rgba.chunks_exact(4).zip(y).zip(cb).zip(cr) {
+        let (r, g, b) = (c[0] as i32, c[1] as i32, c[2] as i32);
+        *y = ((19595 * r + 38470 * g + 7471 * b + 32768) >> 16) as u8;
+        *cb = ((-11059 * r - 21709 * g + 32768 * b + 8421375) >> 16) as u8;
+        *cr = ((32768 * r - 27439 * g - 5329 * b + 8421375) >> 16) as u8;
+    }
+}
+/// Mengalikan terang dan warna satu baris dengan alfanya sebelum dikecilkan. Alfanya sendiri disalin untuk terang dan untuk warna.
+fn kalikan_alfa(rgba: &[u8], [y, cb, cr, alfa, alfa_warna]: [&mut [u8]; 5]) {
     for (i, c) in rgba.chunks_exact(4).enumerate() {
-        let (r, g, u, a) = (c[0] as i32, c[1] as i32, c[2] as i32, c[3] as i32);
-        let mut ycc = [(19595 * r + 38470 * g + 7471 * u + 32768) >> 16, (-11059 * r - 21709 * g + 32768 * u + 8421375) >> 16, (32768 * r - 27439 * g - 5329 * u + 8421375) >> 16];
-        if b.len() > 3 {
-            if a < 255 { ycc = [(ycc[0] * a + 127) / 255, 128 + (ycc[1] - 128) * a / 255, 128 + (ycc[2] - 128) * a / 255]; }
-            (b[3][i], b[4][i]) = (a as u8, a as u8);
-        }
-        for k in 0..3 { b[k][i] = ycc[k] as u8; }
+        let a = c[3] as i32;
+        y[i] = ((y[i] as i32 * a + 127) / 255) as u8;
+        cb[i] = (128 + (cb[i] as i32 - 128) * a / 255) as u8;
+        cr[i] = (128 + (cr[i] as i32 - 128) * a / 255) as u8;
+        (alfa[i], alfa_warna[i]) = (c[3], c[3]);
     }
 }
 
@@ -843,4 +867,182 @@ fn tulis_jpeg(mut g: Gambar, mutu: u8, s: &Setelan) -> Option<Vec<u8>> {
     // SAFETY: tiap bidang diganjal ke kelipatan 16, cukup untuk satu MCU penuh di tepinya
     let jadi = unsafe { azn_jpeg_tulis(bidang.as_ptr(), bidang.len() as c_int, lebar as c_int, tinggi as c_int, mutu.max(1), s.tabel, s.huffman as c_int, g.icc.as_ptr(), g.icc.len(), tampung, (&raw mut hasil).cast()) };
     (jadi != 0).then_some(hasil)
+}
+
+#[cfg(test)]
+mod uji {
+    use super::*;
+    use std::io::Write;
+    /// Nilai terang dan warna di satu tempat (0..1): halus, dan berbeda di keempat sudutnya supaya arah yang terbalik langsung ketahuan.
+    fn nilai(x: f64, y: f64) -> [f64; 3] { [40.0 + 120.0 * x + 60.0 * y, 90.0 + 70.0 * y, 170.0 - 80.0 * x] }
+    fn bidang(lebar: usize, tinggi: usize, k: usize) -> Bidang {
+        let mut b = Bidang::baru(lebar, tinggi, 0);
+        for y in 0..tinggi { for x in 0..lebar { b.baris(y)[x] = nilai((x as f64 + 0.5) / lebar as f64, (y as f64 + 0.5) / tinggi as f64)[k].round() as u8; } }
+        b
+    }
+    fn contoh(lebar: usize, tinggi: usize) -> Gambar {
+        Gambar { terang: bidang(lebar, tinggi, 0), warna: Some([1, 2].map(|k| bidang(lebar.div_ceil(2), tinggi.div_ceil(2), k))), tembus: None, icc: Vec::new() }
+    }
+    fn jpeg(lebar: usize, tinggi: usize) -> Vec<u8> { tulis_jpeg(contoh(lebar, tinggi), 100, &Setelan::default()).unwrap() }
+    /// Menyelipkan EXIF berisi arah saja tepat setelah SOI.
+    fn berarah(b: &[u8], arah: u8) -> Vec<u8> { [&b[..2], b"\xff\xe1\0\x22Exif\0\0MM\0*\0\0\0\x08\0\x01\x01\x12\0\x03\0\0\0\x01\0", &[arah, 0, 0, 0, 0, 0, 0], &b[2..]].concat() }
+    fn png(lebar: usize, tinggi: usize, alfa: impl Fn(usize, usize) -> u8) -> Vec<u8> {
+        let mut data = Vec::new();
+        for y in 0..tinggi {
+            data.push(0);
+            for x in 0..lebar { let a = (x * 255 / lebar) as u8; data.extend([a, (y * 255 / tinggi) as u8, 128, alfa(x, y)]); }
+        }
+        let mut z = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::fast());
+        let z = z.write_all(&data).and_then(|()| z.finish()).unwrap();
+        let mut h = b"\x89PNG\r\n\x1a\n".to_vec();
+        let kepala = [&(lebar as u32).to_be_bytes()[..], &(tinggi as u32).to_be_bytes(), &[8, 6, 0, 0, 0]].concat();
+        for (n, d) in [(b"IHDR", &kepala), (b"IDAT", &z), (b"IEND", &Vec::new())] { h.extend((d.len() as u32).to_be_bytes()); h.extend_from_slice(n); h.extend_from_slice(d); h.extend([0; 4]); }
+        h
+    }
+    fn baru(h: Hasil) -> (Vec<u8>, &'static str) { match h { Hasil::Baru(b, j) => (b, j), Hasil::Asal(j, _) => panic!("asal {j}"), Hasil::Tolak(n, x) => panic!("tolak {n} {x}"), Hasil::Node => panic!("node") } }
+    /// Membaca hasil kembali ke rentang JPEG tanpa mengecilkannya.
+    fn baca(b: &[u8]) -> Gambar {
+        let s = Setelan::default();
+        let t = Tugas { lebar: usize::MAX, webp: false, s: &s, batas: Instant::now() + BATAS_WAKTU };
+        match kenali(b) { Some(JPEG) => baca_jpeg(b, &t), Some(WEBP) => baca_webp(b, &t), _ => Err(Batal::Rusak) }.unwrap_or_else(|_| panic!("hasilnya tidak terbaca"))
+    }
+    /// Beda terbesar terhadap contoh yang diputar menurut `arah`.
+    fn beda(g: &Gambar, arah: u8) -> f64 {
+        let a = Arah::baru(arah);
+        let mut paling: f64 = 0.0;
+        for (k, b) in std::iter::once(&g.terang).chain(g.warna.iter().flatten()).enumerate() {
+            for y in 0..b.tinggi { for x in 0..b.lebar {
+                let (u, v) = ((x as f64 + 0.5) / b.lebar as f64, (y as f64 + 0.5) / b.tinggi as f64);
+                let (u, v) = if a.tukar { (v, u) } else { (u, v) };
+                paling = paling.max((nilai(if a.datar { 1.0 - u } else { u }, if a.tegak { 1.0 - v } else { v })[k] - b.isi[y * b.langkah + x] as f64).abs());
+            } }
+        }
+        paling
+    }
+    #[test]
+    fn mengenali() {
+        for (b, j) in [(&b"\xff\xd8\xff\xe0"[..], Some(JPEG)), (b"GIF89a", Some(GIF)), (b"RIFF\x01\x02\x03\x04WEBPVP8 ", Some(WEBP)), (b"<svg xmlns=", Some(SVG)), (b"%PDF-1.4", Some(PDF)), (b"\0\0\0\x10ftypavif\0\0\0\0", Some(AVIF)), (b"<!--ftypavif--> ", None), (b"halo", None), (b"", None)] { assert_eq!(kenali(b), j, "{b:?}"); }
+        let s = Setelan::default();
+        assert!(matches!(olah(b"<svg/>", 640, 75, true, &s), Hasil::Tolak(400, _)));
+        assert!(matches!(olah(b"<svg/>", 640, 75, true, &Setelan { svg: true, ..s }), Hasil::Asal(SVG, false)));
+        assert!(matches!(olah(b"BM------", 640, 75, true, &s), Hasil::Asal("image/bmp", false)));
+        assert!(matches!(olah(b"\xff\xd8\xff\xe0rusak", 640, 75, true, &s), Hasil::Asal(JPEG, true)));
+        assert!(matches!(olah(b"GIF89a\x01\0\x01\0\0\0\0\x2c\0\0\0\0\x01\0\x01\0\0\x02\x02\x44\x01\0\x3b", 640, 75, true, &s), Hasil::Node));
+    }
+    #[test]
+    fn arah_dari_exif() {
+        let blok = |jenis: u8, banyak: u8, isi: [u8; 4]| [&b"II*\0\x08\0\0\0\x01\0\x12\x01"[..], &[jenis, 0, banyak, 0, 0, 0], &isi].concat();
+        assert_eq!(arah_exif(&blok(3, 1, [6, 0, 0, 0])), Some(6));
+        assert_eq!(arah_exif(&blok(1, 1, [8, 0, 0, 0])), Some(8));
+        for b in [blok(3, 1, [9, 0, 0, 0]), blok(3, 1, [0, 0, 0, 0]), blok(2, 1, [6, 0, 0, 0]), blok(3, 0, [6, 0, 0, 0]), blok(3, 9, [200, 0, 0, 0]), b"II+\0\x08\0\0\0".to_vec(), Vec::new()] { assert_eq!(arah_exif(&b), None); }
+        let mut b = berarah(&jpeg(16, 16), 5);
+        assert_eq!(penanda_jpeg(&b).0, 5);
+        // SOF0 dijadikan SOF9 (aritmetika)
+        let i = b.windows(2).position(|x| x == b"\xff\xc0").unwrap();
+        b[i + 1] = 0xc9;
+        assert!(matches!(olah(&b, 640, 75, true, &Setelan::default()), Hasil::Node));
+    }
+    #[test]
+    fn ukuran_hasil() {
+        for (a, b) in [((1200, 800, 640), (640, 427)), ((600, 400, 1600), (600, 400)), ((5000, 10, 100), (100, 1)), ((803, 803, 400), (400, 400))] { assert_eq!(ukuran(a.0, a.1, a.2), b); }
+    }
+    #[test]
+    fn bidang_rata_tetap_rata() {
+        for (asal, hasil) in [(100, 100), (100, 37), (333, 32), (17, 16), (5, 3), (900, 1)] {
+            for (r, harap) in [(TETAP, 200), (KE_WEBP[0], 188), (KE_JPEG[1], 210)] {
+                for balik in [false, true] {
+                    let mut t = Tampung::baru(Sumbu::baru(asal, hasil, (1, 1), 1, balik), Sumbu::baru(asal, hasil, (1, 1), 1, balik), 1, r);
+                    for _ in 0..asal { unsafe { t.tempat(0).write_bytes(200, asal.next_multiple_of(16)); } t.maju(1); }
+                    let b = t.selesai();
+                    assert!((0..hasil).all(|y| b.isi[y * b.langkah..][..hasil].iter().all(|&x| x == harap)), "{asal} ke {hasil}");
+                }
+            }
+        }
+    }
+    #[test]
+    fn semua_arah_dan_format() {
+        let s = Setelan { usaha: 4, ..Setelan::default() };
+        for (lebar, tinggi) in [(301, 203), (640, 480)] {
+            let asal = jpeg(lebar, tinggi);
+            for arah in 1..=8 {
+                let asal = berarah(&asal, arah);
+                for minta in [96, 150, 2000] {
+                    for webp in [true, false] {
+                        let (b, jenis) = baru(olah(&asal, minta, 95, webp, &s));
+                        assert_eq!(jenis, if webp { WEBP } else { JPEG });
+                        let g = baca(&b);
+                        let (l, t) = if arah > 4 { (tinggi, lebar) } else { (lebar, tinggi) };
+                        assert_eq!((g.terang.lebar, g.terang.tinggi), ukuran(l, t, minta));
+                        assert!(beda(&g, arah) < 9.0, "{lebar}x{tinggi} arah {arah} lebar {minta} webp {webp}: beda {}", beda(&g, arah));
+                    }
+                }
+            }
+        }
+    }
+    #[test]
+    fn dari_webp() {
+        let s = Setelan { usaha: 4, ..Setelan::default() };
+        let (asal, _) = baru(olah(&jpeg(500, 300), 2000, 100, true, &s));
+        for minta in [128, 2000] { for webp in [true, false] { assert!(beda(&baca(&baru(olah(&asal, minta, 95, webp, &s)).0), 1) < 9.0, "{minta} {webp}"); } }
+        assert!(matches!(olah(&asal, 2000, 75, true, &Setelan { utuh: 9.0, ..s }), Hasil::Asal(WEBP, false)));
+        assert!(matches!(olah(&asal, 256, 75, true, &Setelan { utuh: 9.0, ..s }), Hasil::Baru(..)));
+        assert!(matches!(olah(&asal[..asal.len() / 2], 256, 75, true, &s), Hasil::Asal(WEBP, true)));
+    }
+    #[test]
+    fn dari_png() {
+        let s = Setelan::default();
+        let (padat, tembus) = (png(200, 120, |_, _| 255), png(200, 120, |x, _| if x < 100 { 0 } else { 255 }));
+        let g = baca(&baru(olah(&padat, 100, 90, true, &s)).0);
+        // kiri atas (0, 0, 128) hampir hitam kebiruan, kanan bawah (255, 255, 128) kuning
+        assert!(g.terang.isi[0] < 30 && g.terang.isi[59 * g.terang.langkah + 99] > 225);
+        let (b, _) = baru(olah(&tembus, 100, 90, true, &s));
+        let mut c = webp::WebPDecoderConfig::new().unwrap();
+        assert!(unsafe { webp::WebPGetFeatures(b.as_ptr(), b.len(), &mut c.input) } == webp::VP8StatusCode::VP8_STATUS_OK && c.input.has_alpha == 1);
+        assert!(matches!(olah(&padat, 100, 90, false, &s), Hasil::Node) && matches!(olah(&tembus, 100, 90, false, &Setelan { png_ke_jpeg: true, ..s }), Hasil::Node));
+        assert!(matches!(olah(&padat, 100, 90, false, &Setelan { png_ke_jpeg: true, ..s }), Hasil::Baru(_, JPEG)));
+        assert!(matches!(olah(&padat[..padat.len() / 2], 100, 90, true, &s), Hasil::Asal(PNG, true)));
+    }
+    #[test]
+    fn berhenti_kalau_waktunya_habis() {
+        let s = Setelan { png_ke_jpeg: true, ..Setelan::default() };
+        let t = Tugas { lebar: 100, webp: true, s: &s, batas: Instant::now() };
+        assert!(matches!(baca_jpeg(&jpeg(300, 200), &t), Err(Batal::Rusak)));
+        assert!(matches!(baca_png(&png(300, 200, |_, _| 255), &t), Err(Batal::Rusak)));
+        assert!(tulis_webp(contoh(300, 200), 75, &t).is_none());
+    }
+    #[test]
+    fn profil_ikut_dikirim() {
+        // profil RGB tanpa kurva apa pun tidak bisa dipastikan sRGB, jadi harus dibawa
+        let mut icc = vec![0u8; 201];
+        icc[16..20].copy_from_slice(b"RGB ");
+        let g = |b: &[u8]| [&b[..2], &[0xff, 0xe2, 0, 201 + 16], b"ICC_PROFILE\0\x01\x01", &icc, &b[2..]].concat();
+        let asal = g(&jpeg(64, 48));
+        let (w, _) = baru(olah(&asal, 32, 75, true, &Setelan::default()));
+        assert_eq!(potongan_riff(&w).find(|p| p.0 == b"ICCP").map(|p| p.1), Some(&icc[..]));
+        assert_eq!((baca(&w).terang.lebar, baca(&w).terang.tinggi), (32, 24));
+        assert_eq!(penanda_jpeg(&baru(olah(&asal, 32, 75, false, &Setelan::default())).0).1, icc);
+    }
+    #[cfg(target_arch = "aarch64")]
+    #[test]
+    fn neon_sama_dengan_polos() {
+        let mut benih = 12345u64;
+        let mut acak = move || { benih ^= benih << 13; benih ^= benih >> 7; benih ^= benih << 17; benih };
+        for _ in 0..200 {
+            let (lebar, n, k) = (1 + acak() as usize % 300, 1 + acak() as usize % 20, 4 * (1 + acak() as usize % 5));
+            let penuh = lebar.next_multiple_of(16);
+            let baris: Vec<Vec<u8>> = (0..n).map(|_| (0..penuh).map(|_| acak() as u8).collect()).collect();
+            let alamat: Vec<*const u8> = baris.iter().map(|b| b.as_ptr()).collect();
+            let bobot: Vec<i16> = (0..n).map(|_| acak() as i16 / n as i16).collect();
+            let (mut a, mut b) = (vec![0i16; penuh + k], vec![0i16; penuh + k]);
+            unsafe { polos::tegak(&alamat, &bobot, lebar, a.as_mut_ptr()); neon::tegak(&alamat, &bobot, lebar, b.as_mut_ptr()); }
+            assert_eq!(a, b);
+            let awal: Vec<u32> = (0..lebar).map(|_| (acak() as usize % penuh) as u32).collect();
+            let bobot: Vec<i16> = (0..lebar * k).map(|_| acak() as i16 / k as i16).collect();
+            let (mut c, mut d, bulat) = (vec![0u8; lebar], vec![0u8; lebar], acak() as i32 >> 6);
+            unsafe { polos::datar(a.as_ptr(), &awal, &bobot, k, bulat, &mut c); neon::datar(a.as_ptr(), &awal, &bobot, k, bulat, &mut d); }
+            assert_eq!(c, d);
+        }
+        let asal: Vec<u8> = (0..=255).chain(0..40).collect();
+        for r in KE_WEBP.into_iter().chain(KE_JPEG) { let (mut a, mut b) = (asal.clone(), asal.clone()); polos::rentang(&mut a, r); neon::rentang(&mut b, r); assert_eq!(a, b); }
+    }
 }
