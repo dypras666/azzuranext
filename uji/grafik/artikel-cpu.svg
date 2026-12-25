@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="410" height="102" viewBox="0 0 410 102" role="img">
-<title>Waktu tunggu, median</title><style>
+<title>CPU per artikel baru</title><style>
 text{font:13px system-ui,-apple-system,"Segoe UI",sans-serif;fill:#191919}
 .judul{font-size:14px;font-weight:600}.angka{font-weight:600}.besar{font-size:28px;font-weight:600}.redup{fill:#666;font-size:12px}
 .alas{fill:#fff;stroke:#e7e7e7}.utama{fill:#257de0}.banding{fill:#949494}.garis{stroke:#257de0;stroke-width:2;fill:none;stroke-linejoin:round;stroke-linecap:round}
@@ -9,6 +9,6 @@ text{font:13px system-ui,-apple-system,"Segoe UI",sans-serif;fill:#191919}
 .kisi{stroke:#303030}.sumbu{stroke:#474747}.acuan{stroke:#9c9c9c}.titik{fill:#338ced;stroke:#0d1117}.puncak{stroke:#0d1117}}
 </style>
 <rect class="alas" x=".5" y=".5" width="409" height="101" rx="8"/>
-<text x="16" y="28" class="judul">Waktu tunggu, median</text><text x="394" y="28" class="redup" text-anchor="end">ms</text>
-<text x="16" y="58.5">Node saja</text><path class="banding" d="M98 47h242a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-242z"/><text x="351" y="58.5" class="angka">513</text><text x="16" y="80.5">azzuranext</text><path class="utama" d="M98 69h3.6a3.6 3.6 0 0 1 3.6 3.6v6.8a3.6 3.6 0 0 1 -3.6 3.6h-3.6z"/><text x="112.2" y="80.5" class="angka">15</text><path class="sumbu" d="M97.5 44V86"/>
+<text x="16" y="28" class="judul">CPU per artikel baru</text><text x="394" y="28" class="redup" text-anchor="end">ms</text>
+<text x="16" y="58.5">0.1.0</text><path class="banding" d="M98 47h242a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-242z"/><text x="351" y="58.5" class="angka">444</text><text x="16" y="80.5">0.2.0</text><path class="utama" d="M98 69h183.8a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-183.8z"/><text x="292.8" y="80.5" class="angka">339</text><path class="sumbu" d="M97.5 44V86"/>
 </svg>

@@ -40,7 +40,6 @@ function banding(nama, judul, satuan, kelompok, siapa = ['Node saja', 'azzuranex
   }
   kartu(nama, judul, satuan, y + 2, isi);
 }
-const putar = (nama, judul, satuan, kosong, terisi) => banding(nama, judul, satuan, [['Simpanan kosong', ...kosong], ['Simpanan terisi', ...terisi]]);
 // Satu ukuran untuk beberapa baris.
 function deretan(nama, judul, satuan, baris) {
   const lebar = KANAN - 44 - TEPI, maks = Math.max(...baris.map((x) => x[1])); let y = 42, isi = '';
@@ -68,31 +67,46 @@ function ubin(nama, judul, isi) {
   kartu(nama, judul, '', 198, isi.map(([nilai, ket, node], i) => { const x = TEPI + (i % 2) * 192, y = 72 + (i >> 1) * 74; return teks(x, y, nilai, 'besar') + teks(x, y + 19, ket, 'redup') + (node ? teks(x, y + 35, 'Node saja ' + node, 'redup') : ''); }).join(''));
 }
 
-// Rekaman 521 permintaan asli yang diputar ulang: [Node saja, azzuranext].
-putar('cpu', 'CPU', '% dari satu inti', [26.1, 22.9], [38.3, 11.6]);
-putar('ram', 'RAM rata-rata', 'MB', [114, 88], [133, 100]);
-putar('tulisan', 'Tulisan ke microSD', 'MB', [63.3, 11.4], [55.5, 3]);
-putar('tunggu', 'Waktu tunggu pembaca, median', 'ms', [358, 146], [157, 5]);
-putar('ram-puncak', 'RAM puncak', 'MB', [130, 103], [145, 104]);
-putar('tunggu-p95', 'Waktu tunggu pembaca, p95', 'ms', [3169, 2148], [2492, 21]);
+const TIGA = ['Node saja', '0.1.0', '0.2.0'], tiga = (nama, judul, satuan, nilai) => banding(nama, judul, satuan, [['', ...nilai]], TIGA, 98, 2);
+// 10 menit lalu lintas biasa, 708 permintaan asli, semuanya mulai dari simpanan kosong.
+tiga('cpu', 'CPU', '% dari satu inti', [44.2, 37.2, 23.3]);
+tiga('ram', 'RAM rata-rata', 'MB', [117, 91, 66]);
+tiga('ram-puncak', 'RAM puncak', 'MB', [141, 111, 80]);
+tiga('tulisan', 'Tulisan ke microSD', 'MB', [91, 16.2, 16.6]);
+tiga('tunggu', 'Waktu tunggu pembaca, median', 'ms', [1511, 48, 59]);
+tiga('tunggu-p95', 'Waktu tunggu pembaca, p95', 'ms', [7076, 4349, 1739]);
+
+// 10 menit saat diserbu perayap, 1.062 permintaan asli, simpanan sudah terisi.
+const badai = (nama, judul, satuan, nilai) => banding('badai-' + nama, judul, satuan, [['', ...nilai]], ['0.1.0', '0.2.0', '0.2.0, jatahBot 6'], 128);
+badai('cpu', 'CPU', '% dari satu inti', [44.5, 25.5, 9.6]);
+badai('ram', 'RAM rata-rata', 'MB', [84, 60, 60]);
+badai('ram-puncak', 'RAM puncak', 'MB', [133, 85, 67]);
+badai('tulisan', 'Tulisan ke microSD', 'MB', [23.1, 17.6, 8.7]);
+badai('susun', 'Dijawab dengan menyusun di Node', 'permintaan', [575, 371, 95]);
+badai('tunggu', 'Waktu tunggu perayap, p95', 'ms', [22565, 1030, 12894]);
+
+// Satu per satu, tanpa simpanan.
+const dua = (nama, judul, satuan, nilai, siapa = ['0.1.0', '0.2.0']) => banding(nama, judul, satuan, [['', ...nilai]], siapa);
+dua('artikel-cpu', 'CPU per artikel baru', 'ms', [444, 339]);
+dua('artikel-tunggu', 'Waktu tunggu artikel baru, median', 'ms', [413, 296]);
+dua('menyala-cpu', 'CPU menyalakan Node sampai artikel pertama', 'detik', [7.6, 4.1]);
+dua('menyala-lama', 'Lama menyala sampai artikel pertama', 'detik', [5.8, 2.6]);
+banding('gambar-cpu', 'CPU per gambar', 'ms', [['WebP selebar 640', 437, 64], ['WebP selebar 1600', 821, 105]], ['Next.js', '0.2.0']);
 
 // 800 permintaan ke halaman yang itu-itu saja, 8 bersamaan.
 banding('sering-lama', 'Lama melayani 800 permintaan', 'detik', [['', 61.3, 1.6]]);
-banding('sering-cpu', 'CPU per permintaan', 'ms', [['', 121, 1]]);
-banding('sering-tunggu', 'Waktu tunggu, median', 'ms', [['', 513, 15]]);
-banding('baru-cpu', 'CPU per artikel baru', 'ms', [['', 400, 400]]);
 
 // Situs hidup, satu angka per menit sesudah pelayannya diganti.
 const rekaman = (awal, isi) => isi.map((v, i) => { const [j, m] = awal; const t = j * 60 + m + i; return [`${String(t / 60 | 0).padStart(2, '0')}:${String(t % 60).padStart(2, '0')}`, v]; });
 perjalanan('hidup-cpu', 'CPU per menit', '% dari satu inti', [rekaman([22, 42], [16, 9, 14, 18, 10, 22, 56, 27, 23, 13]), rekaman([23, 4], [19, 15, 14, 11, 12, 18, 16, 40])], [0, 20, 40, 60], [23.9, 'Node saja, rata-rata 23,9']);
 perjalanan('hidup-ram', 'RAM per menit', 'MB', [rekaman([22, 42], [84, 84, 85, 89, 87, 93, 99, 100, 91, 93]), rekaman([23, 4], [99, 98, 98, 99, 98, 102, 94, 103])], [0, 50, 100, 150, 200], [164, 'Node saja, terakhir 164']);
 deretan('hidup-asal', 'Dijawab dari mana', '% permintaan', [['Simpanan', 48], ['Disusun Node saat diminta', 37], ['Berkas statis dan redirect', 10], ['Server API', 2]]);
-ubin('hidup', '32 menit sejak diganti', [['19,5%', 'CPU rata-rata', '23,9%'], ['7,8 MB', 'ditulis per 10 menit', '60,8 MB'], ['0 / 2.196', 'permintaan gagal'], ['99%', 'waktu Node terjaga']]);
+ubin('hidup', '32 menit sejak diganti ke 0.1.0', [['19,5%', 'CPU rata-rata', '23,9%'], ['7,8 MB', 'ditulis per 10 menit', '60,8 MB'], ['0 / 2.196', 'permintaan gagal'], ['99%', 'waktu Node terjaga']]);
 
 // Setelan Node. Tanda + berarti ditambahkan ke setelan di atasnya.
 const setelan = (nilai) => ['Heap 160 MB, arena 2', '+ arena 1, ambang trim 128 KB, libvips satu utas', '+ heap 96 MB, semi-space 2 MB (dipakai)', '+ optimize-for-size', 'Heap 80 MB, semi-space 4 MB, GC satu utas'].map((ket, i) => [ket, nilai[i], i === 2 ? 'utama' : 'banding']);
 deretan('setelan-ram', 'RAM menurut setelan', 'MB', setelan([159, 90, 77, 72, 109]));
 deretan('setelan-cpu', 'CPU total menurut setelan', 'detik', setelan([55, 60, 59, 67, 59]));
 
-ubin('lulus', 'Yang lulus', [['20 / 20', 'uji unit'], ['40 / 40', 'uji dari luar, di STB'], ['45 / 45', 'alamat, kode statusnya sama'], ['1.042 / 1.042', 'permintaan diputar ulang']]);
-ubin('menyala', 'Menyala, tidur, dan bangun', [['0,7 detik', 'siap melayani'], ['0,5 MB', 'RAM saat Node tidur', '132 MB saat sepi'], ['2 detik', 'Node bangun'], ['5–8 detik', 'halaman baru saat Node tidur']]);
+ubin('lulus', 'Yang lulus', [['46 / 46', 'uji unit'], ['90 / 90', 'uji dari luar, di STB'], ['1.922 / 1.924', 'jawaban sama persis'], ['1.770 / 1.770', 'permintaan diputar ulang']]);
+ubin('menyala', 'Menyala, tidur, dan bangun', [['0,7 detik', 'siap melayani'], ['0,5 MB', 'RAM saat Node tidur', '132 MB saat sepi'], ['2,4 detik', 'halaman baru saat Node tidur'], ['6,5 MB', 'paket kode jadi per build']]);

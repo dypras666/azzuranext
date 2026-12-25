@@ -1,5 +1,5 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="410" height="102" viewBox="0 0 410 102" role="img">
-<title>CPU per artikel baru</title><style>
+<svg xmlns="http://www.w3.org/2000/svg" width="410" height="124" viewBox="0 0 410 124" role="img">
+<title>Dijawab dengan menyusun di Node</title><style>
 text{font:13px system-ui,-apple-system,"Segoe UI",sans-serif;fill:#191919}
 .judul{font-size:14px;font-weight:600}.angka{font-weight:600}.besar{font-size:28px;font-weight:600}.redup{fill:#666;font-size:12px}
 .alas{fill:#fff;stroke:#e7e7e7}.utama{fill:#257de0}.banding{fill:#949494}.garis{stroke:#257de0;stroke-width:2;fill:none;stroke-linejoin:round;stroke-linecap:round}
@@ -8,7 +8,7 @@ text{font:13px system-ui,-apple-system,"Segoe UI",sans-serif;fill:#191919}
 @media(prefers-color-scheme:dark){text{fill:#efefef}.redup{fill:#9c9c9c}.alas{fill:#0d1117;stroke:#303030}.utama,.isi{fill:#338ced}.banding{fill:#757575}.garis{stroke:#338ced}
 .kisi{stroke:#303030}.sumbu{stroke:#474747}.acuan{stroke:#9c9c9c}.titik{fill:#338ced;stroke:#0d1117}.puncak{stroke:#0d1117}}
 </style>
-<rect class="alas" x=".5" y=".5" width="409" height="101" rx="8"/>
-<text x="16" y="28" class="judul">CPU per artikel baru</text><text x="394" y="28" class="redup" text-anchor="end">ms</text>
-<text x="16" y="58.5">Node saja</text><path class="banding" d="M98 47h242a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-242z"/><text x="351" y="58.5" class="angka">400</text><text x="16" y="80.5">azzuranext</text><path class="utama" d="M98 69h242a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-242z"/><text x="351" y="80.5" class="angka">400</text><path class="sumbu" d="M97.5 44V86"/>
+<rect class="alas" x=".5" y=".5" width="409" height="123" rx="8"/>
+<text x="16" y="28" class="judul">Dijawab dengan menyusun di Node</text><text x="394" y="28" class="redup" text-anchor="end">permintaan</text>
+<text x="16" y="58.5">0.1.0</text><path class="banding" d="M128 47h212a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-212z"/><text x="351" y="58.5" class="angka">575</text><text x="16" y="80.5">0.2.0</text><path class="utama" d="M128 69h135.4a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-135.4z"/><text x="274.4" y="80.5" class="angka">371</text><text x="16" y="102.5">0.2.0, jatahBot 6</text><path class="utama" d="M128 91h31.7a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-31.7z"/><text x="170.7" y="102.5" class="angka">95</text><path class="sumbu" d="M127.5 44V108"/>
 </svg>

@@ -31,9 +31,9 @@ Berkas Next.js tidak disentuh. Saat dimuat, modulnya diringankan di RAM:
 
 - Bagian yang tidak dipakai saat melayani, seperti pemeriksa setelan dan alat build, tidak ikut dimuat.
 - Modul yang dipakai disimpan di satu berkas bersama kode jadinya, jadi menyala lagi butuh sekitar separuh CPU.
-- Langkah yang berulang saat menyusun halaman dipangkas. Isi halamannya tetap sama byte demi byte.
+- Langkah yang berulang saat menyusun halaman dipangkas. Isi halamannya tetap sama.
 
-Tiap tambalan hanya dipasang kalau kodenya persis yang dikenal (Next.js 16.5). Di versi lain bagian itu berjalan seperti aslinya, dan log menyebut tambalan mana yang tidak cocok. Aplikasi yang memakai `cacheHandler` sendiri tidak ditambal. `"tambal": false` mematikan semuanya.
+Tiap tambalan hanya dipasang kalau kodenya persis yang dikenal (Next.js 16.5). Di versi lain bagian itu berjalan seperti aslinya, dan log menyebut tambalan mana yang tidak cocok. Aplikasi yang memakai `cacheHandler` sendiri atau `cacheComponents` tidak ditambal, dan simpanan Next.js-nya dibiarkan. `"tambal": false` mematikan semuanya.
 
 ### Gambar
 
@@ -80,16 +80,23 @@ WantedBy=multi-user.target
 
 ## Hasil ukur
 
-Rekaman 521 permintaan asli ke situs berita Next.js 16, diputar ulang bersamaan ke Node saja dan ke azzuranext di STB Amlogic S905X (4 inti Cortex-A53, RAM 2 GB, Armbian dari microSD).
+Rekaman 708 permintaan asli ke situs berita Next.js 16 selama 10 menit, diputar ulang bersamaan ke Node saja, azzuranext 0.1.0, dan 0.2.0 di STB Amlogic S905X (4 inti Cortex-A53, RAM 2 GB, Armbian dari microSD). Semuanya mulai dari simpanan kosong.
 
 <p>
 <img src="uji/grafik/cpu.svg" alt="CPU" width="410">
 <img src="uji/grafik/ram.svg" alt="RAM rata-rata" width="410">
 <img src="uji/grafik/tulisan.svg" alt="Tulisan ke microSD" width="410">
-<img src="uji/grafik/tunggu.svg" alt="Waktu tunggu pembaca, median" width="410">
+<img src="uji/grafik/tunggu-p95.svg" alt="Waktu tunggu pembaca, p95" width="410">
 </p>
 
-Kalau Node sedang tidur, halaman yang belum tersimpan butuh sekitar 5 detik karena Node harus bangun dulu.
+Saat diserbu perayap (1.062 permintaan dalam 10 menit, simpanan sudah terisi):
+
+<p>
+<img src="uji/grafik/badai-cpu.svg" alt="CPU" width="410">
+<img src="uji/grafik/badai-ram.svg" alt="RAM rata-rata" width="410">
+</p>
+
+Kalau Node sedang tidur, halaman yang belum tersimpan butuh sekitar 2,5 detik karena Node harus bangun dulu.
 
 Semua grafik dan tabel angkanya ada di [uji/hasil.md](uji/hasil.md).
 
