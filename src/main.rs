@@ -84,8 +84,9 @@ async fn jalan(a: atur::Atur) -> Result<(), String> {
     if a.lewat_penengah("/") { println!("middleware berlaku untuk semua halaman, jadi halaman tidak disimpan"); }
 
     let (tutup, jumlah) = (Rc::new(Notify::new()), Rc::new(Cell::new(0usize)));
-    spawn_local(berkala(p.clone()));
-    let mut henti = pin!(sinyal(p.clone()));
+    let sejak = Rc::new(Cell::new(Instant::now()));
+    spawn_local(berkala(p.clone(), sejak.clone()));
+    let mut henti = pin!(sinyal(p.clone(), sejak));
     loop {
         let s = tokio::select! { r = dengar.accept() => match r { Ok((s, _)) => s, Err(_) => { sleep(Duration::from_millis(100)).await; continue; } }, _ = &mut henti => break };
         if jumlah.get() >= SAMBUNGAN_MAKS { continue; }
@@ -112,35 +113,33 @@ async fn jalan(a: atur::Atur) -> Result<(), String> {
 }
 
 /// Pekerjaan ringan tiap menit, dan satu baris ringkasan tiap jam.
-async fn berkala(p: Rc<layan::Pelayan>) {
-    let mut sejak = Instant::now();
+async fn berkala(p: Rc<layan::Pelayan>, sejak: Rc<Cell<Instant>>) {
     loop {
         sleep(Duration::from_secs(60)).await;
         p.simpanan.lunasi();
-        if sejak.elapsed() >= Duration::from_secs(3600) { ringkas(&p, sejak); p.angka.nol(); sejak = Instant::now(); }
+        if sejak.get().elapsed() >= Duration::from_secs(3600) { ringkas(&p, sejak.get()); p.angka.nol(); p.simpanan.ditulis.set(0); sejak.set(Instant::now()); }
     }
 }
 fn ringkas(p: &layan::Pelayan, sejak: Instant) {
-    p.angka.ditulis.set(p.simpanan.ditulis.replace(0));
+    p.angka.ditulis.set(p.simpanan.ditulis.get());
     let (n, b) = p.simpanan.jumlah();
     println!("{}; Node {}; simpanan {n} jawaban, {} MB", p.angka.ringkas(sejak), p.mesin.keterangan(), b / 1048576);
 }
 
 #[cfg(unix)]
-async fn sinyal(p: Rc<layan::Pelayan>) {
+async fn sinyal(p: Rc<layan::Pelayan>, sejak: Rc<Cell<Instant>>) {
     use tokio::signal::unix::{SignalKind, signal};
-    let mulai = Instant::now();
     let ambil = |k| signal(k).expect("sinyal tidak bisa didaftarkan");
     let (mut term, mut int, mut hup, mut usr1, mut usr2) = (ambil(SignalKind::terminate()), ambil(SignalKind::interrupt()), ambil(SignalKind::hangup()), ambil(SignalKind::user_defined1()), ambil(SignalKind::user_defined2()));
     loop {
         tokio::select! {
             _ = term.recv() => return, _ = int.recv() => return,
             _ = hup.recv() => { p.simpanan.basikan(); println!("semua simpanan ditandai basi, disusun ulang saat diminta"); }
-            _ = usr1.recv() => ringkas(&p, mulai),
+            _ = usr1.recv() => ringkas(&p, sejak.get()),
             // dikirim Node saat aplikasi memanggil revalidateTag atau revalidatePath
             _ = usr2.recv() => p.simpanan.hanguskan(),
         }
     }
 }
 #[cfg(not(unix))]
-async fn sinyal(_: Rc<layan::Pelayan>) { let _ = tokio::signal::ctrl_c().await; }
+async fn sinyal(_: Rc<layan::Pelayan>, _: Rc<Cell<Instant>>) { let _ = tokio::signal::ctrl_c().await; }

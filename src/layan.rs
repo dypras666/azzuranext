@@ -50,6 +50,13 @@ impl Laju {
         sleep_until(t.into()).await;
         true
     }
+    /// Giliran tanpa menunggu, untuk menyegarkan salinan yang ada.
+    fn langsung(&self) -> bool {
+        let Some(sela) = self.sela else { return true };
+        let (kini, boleh) = (Instant::now(), self.berikut.get() <= Instant::now());
+        if boleh { self.berikut.set(kini + sela); }
+        boleh
+    }
 }
 
 pub struct Pelayan {
@@ -97,6 +104,15 @@ fn khusus_bot(mut j: Response<Badan>) -> Response<Badan> { j.headers_mut().inser
 fn foto_salah(s: StatusCode) -> Response<Badan> { polos(s, "text/plain; charset=utf-8", "\"url\" parameter is valid but upstream response is invalid") }
 /// Isi dari Node yang diteruskan langsung ke peminta.
 fn dijaga(awal: Option<Bytes>, sisa: Incoming, jaga: Jaga) -> Badan { Badan::Alir { awal, sisa, arus: Some(jaga.arus.clone()), jaga: Some(Box::new(jaga)) } }
+/// Jawaban yang menyangkut halamannya: ada, pindah, terkunci, atau sudah dihapus. Yang lain, seperti 400 dan 431, hanya menyangkut permintaannya.
+fn soal_halaman(s: StatusCode) -> bool { s.is_success() || s.is_redirection() || matches!(s.as_u16(), 401 | 403 | 404 | 410 | 451) }
+/// Host yang hilang, ganda, atau janggal ditolak Node. Permintaan seperti itu boleh dijawab dari simpanan, tetapi tidak dipakai untuk menyegarkannya.
+fn alamat_wajar(t: &HeaderMap) -> bool {
+    let sah = |v: &HeaderValue, lain: &[u8]| v.as_bytes().iter().all(|c| c.is_ascii_alphanumeric() || b".-:[]_".contains(c) || lain.contains(c));
+    let mut host = t.get_all(header::HOST).iter();
+    host.next().is_some_and(|v| !v.is_empty() && sah(v, b"")) && host.next().is_none()
+        && ASAL_PEMINTA.iter().flat_map(|n| t.get_all(n)).try_fold(0, |n, v| sah(v, b", ").then_some(n + v.len())).is_some_and(|n| n <= 1024)
+}
 fn teks<'a>(t: &'a HeaderMap, n: impl header::AsHeaderName) -> &'a str { t.get(n).and_then(|v| v.to_str().ok()).unwrap_or("") }
 fn nilai(s: &str) -> HeaderValue { HeaderValue::from_str(s).unwrap_or(HeaderValue::from_static("")) }
 
@@ -136,7 +152,7 @@ impl Pelayan {
             if ambil {
                 if let Some(x) = self.statis(&j, p.headers()).await { tambah(&self.angka.berkas, 1); return x; }
                 if j.strip_prefix(a.basis.as_str()).is_some_and(|j| j.starts_with("/_next/static/")) {
-                    return match &a.hilang { Some(asal) => self.ke_asal(asal, p).await, None => polos(StatusCode::NOT_FOUND, "text/plain; charset=utf-8", "Not Found") };
+                    return match &a.hilang { Some(asal) if !jalur::naik(&j) => self.ke_asal(asal, p).await, _ => polos(StatusCode::NOT_FOUND, "text/plain; charset=utf-8", "Not Found") };
                 }
             }
             if a.garis_miring && !p.headers().contains_key("x-nextjs-data") && let Some(tujuan) = jalur::garis_miring(&j, kueri.as_deref()) {
@@ -200,9 +216,13 @@ impl Pelayan {
             let arsip = if segar > x.isi.segar { segar.saturating_mul(10).min(30 * HARI) } else { 0 };
             // Alamat yang tadinya tidak ada bisa jadi baru terbit, jadi 404 lama tidak dipertahankan untuk mesin pencari dan pratinjau tautan.
             let ada = x.isi.status == 200;
-            let cukup = !x.usang && !x.isi.ragu() && umur < match siapa { Peminta::Pencari if ada => a.segar_bot.max(arsip), Peminta::Perayap => a.segar_bot.max(if ada { 30 * HARI } else { HARI }), _ => 0 };
+            // Peta situs, RSS, dan sejenisnya dibaca program demi kabar terbaru, jadi perayap pun tidak diberi salinan yang terlalu tua.
+            let daftar = ada && tugas.ragam == Ragam::Halaman && !x.isi.tajuk.iter().any(|(n, v)| n == header::CONTENT_TYPE && v.as_bytes().starts_with(b"text/html"));
+            let cukup = !x.usang && !x.isi.ragu() && umur < match siapa { Peminta::Pencari if ada => a.segar_bot.max(arsip), Peminta::Perayap => a.segar_bot.max(if daftar { 0 } else if ada { 30 * HARI } else { HARI }), _ => 0 };
             if cukup || umur <= segar.saturating_add(x.isi.basi) {
-                if !cukup { self.segarkan(tugas, *sidik); }
+                // menyegarkan demi perayap juga memakai jatahnya
+                let cukup = cukup || siapa == Peminta::Perayap && !daftar && !self.laju.langsung();
+                if !cukup && alamat_wajar(t) { self.segarkan(tugas, *sidik); }
                 tambah(&self.angka.basi, 1);
                 let j = self.sajikan(&x.isi, "STALE", "simpanan-basi", t);
                 return if cukup { khusus_bot(j) } else { j };
@@ -214,13 +234,23 @@ impl Pelayan {
         if siapa == Peminta::Perayap {
             // halaman dari build sebelumnya sudah cukup untuk perayap
             if temu.is_none() && tugas.ragam == Ragam::Halaman && let Some(i) = self.halaman_lama(&tugas).await { tambah(&self.angka.basi, 1); return khusus_bot(self.sajikan(&i, "STALE", "simpanan-lama", t)); }
-            if !self.laju.giliran().await { tambah(&self.angka.ditolak, 1); return nanti(); }
+            // robots.txt dan peta situs bawaan hanya beberapa, dan memang dibuat untuk perayap
+            if tugas.paksa.is_none_or(|u| !u.tanpa_kueri) {
+                if !self.laju.giliran().await {
+                    // salinan yang sudah tua sekali masih lebih berguna daripada penolakan
+                    if let Some((x, _)) = &temu && !x.hangus && !x.isi.ragu() && x.isi.status < 400 { tambah(&self.angka.basi, 1); return khusus_bot(self.sajikan(&x.isi, "STALE", "simpanan-basi", t)); }
+                    tambah(&self.angka.ditolak, 1);
+                    return nanti();
+                }
+                // selagi menunggu giliran, halamannya bisa jadi sudah disusun untuk peminta lain
+                if let Some((x, _)) = self.cari(&tugas).await && !x.usang && !x.hangus && kini().saturating_sub(x.waktu) <= x.isi.segar.min(30) { tambah(&self.angka.simpanan, 1); return self.sajikan(&x.isi, "HIT", "simpanan", t); }
+            }
         }
         let ((kepala, _), bot) = (p.into_parts(), siapa != Peminta::Orang);
         let ulang = bersama.then(|| Tugas { isr: false, kueri, ..tugas.clone() });
         let hasil = match (self.susun(tugas, kepala.headers.clone(), bot).await, ulang) {
             // Halaman yang tadinya sama untuk semua orang ternyata sekarang bergantung pada pemintanya: salinannya dibuang, lalu diminta lagi atas nama peminta ini.
-            (Hasil::Lewat(x), Some(t)) if !x.status().is_server_error() => {
+            (Hasil::Lewat(x), Some(t)) if soal_halaman(x.status()) => {
                 // jawaban pertama masih memegang izin ke Node
                 drop(x);
                 self.simpanan.hapus(t.utama.sidik);
@@ -352,7 +382,13 @@ impl Pelayan {
             if !k.status.is_success() || k.headers.contains_key(header::CONTENT_ENCODING) { return Ok((k, None)); }
             Ok::<_, String>((k, Some(kumpul_semua(b, a.batas.min(BATAS_FOTO)).await)))
         };
-        let (k, isi) = match timeout(Duration::from_secs(30), ambil).await { Ok(Ok(x)) => x, Ok(Err(e)) => return Some(Hasil::Gagal(e)), Err(_) => return Some(Hasil::Gagal("foto terlalu lama diambil".into())) };
+        let (k, isi) = match timeout(Duration::from_secs(30), ambil).await {
+            Ok(Ok(x)) => x,
+            // sertifikat dari CA sendiri hanya dikenal Node, lewat NODE_EXTRA_CA_CERTS
+            Ok(Err(e)) if e.starts_with("TLS ") => return None,
+            Ok(Err(e)) => return Some(Hasil::Gagal(e)),
+            Err(_) => return Some(Hasil::Gagal("foto terlalu lama diambil".into())),
+        };
         let isi = match isi {
             Some(Ok(b)) => b,
             Some(Err(_)) => return None,
@@ -579,7 +615,7 @@ impl Pelayan {
                 let h = j.headers_mut();
                 for n in [header::CONTENT_TYPE, header::CONTENT_LENGTH, header::CONTENT_RANGE, header::CONTENT_ENCODING, header::ACCEPT_RANGES, header::ETAG, header::LAST_MODIFIED] { if let Some(v) = k.headers.get(&n) { h.insert(n, v.clone()); } }
                 // berkas unggahan bernama tetap dan isinya tidak pernah diganti
-                h.insert(header::CACHE_CONTROL, HeaderValue::from_static("public, max-age=31536000, immutable"));
+                h.insert(header::CACHE_CONTROL, HeaderValue::from_static(if k.status == StatusCode::RANGE_NOT_SATISFIABLE { "no-store" } else { "public, max-age=31536000, immutable" }));
                 h.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, HeaderValue::from_static("*"));
                 h.insert(DARI, HeaderValue::from_static("asal"));
                 j
@@ -630,7 +666,12 @@ impl Pelayan {
                 r.headers_mut().insert(header::CONTENT_RANGE, nilai(&format!("bytes {x}-{y}/{}", b.besar)));
                 (x, y - x + 1)
             }
-            Err(()) => { *r.status_mut() = StatusCode::RANGE_NOT_SATISFIABLE; r.headers_mut().insert(header::CONTENT_RANGE, nilai(&format!("bytes */{}", b.besar))); return Some(r); }
+            Err(()) => {
+                *r.status_mut() = StatusCode::RANGE_NOT_SATISFIABLE;
+                r.headers_mut().insert(header::CONTENT_RANGE, nilai(&format!("bytes */{}", b.besar)));
+                r.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+                return Some(r);
+            }
         };
         if panjang > 0 { *r.body_mut() = berkas::alirkan(p, mulai, panjang); }
         Some(r)
@@ -662,11 +703,23 @@ impl Pelayan {
             match self.kerjakan(&t, None, true).await {
                 Hasil::Ada(..) => { tambah(&self.angka.disegarkan, 1); self.simpanan.batal_antre(sidik, 0); }
                 // halaman sudah dihapus atau tidak lagi boleh disimpan
-                Hasil::Lewat(j) if !j.status().is_server_error() => self.simpanan.hapus(sidik),
-                // Node atau server data sedang bermasalah: pertahankan yang lama
+                Hasil::Lewat(j) if soal_halaman(j.status()) => self.simpanan.hapus(sidik),
+                // Node atau server data sedang bermasalah, atau permintaannya yang ditolak: pertahankan yang lama
                 Hasil::Lewat(_) | Hasil::Gagal(_) => self.simpanan.batal_antre(sidik, COBA_LAGI),
             }
             beres();
         }
+    }
+}
+
+#[cfg(test)]
+mod uji {
+    use super::*;
+    #[test]
+    fn alamat_yang_boleh_menyegarkan() {
+        let t = |isi: &[(&'static str, &str)]| { let mut h = HeaderMap::new(); for (k, v) in isi { h.append(*k, HeaderValue::from_str(v).unwrap()); } alamat_wajar(&h) };
+        for x in [&[("host", "contoh.id")][..], &[("host", "[::1]:3000"), ("x-forwarded-proto", "https")], &[("host", "a.id"), ("x-forwarded-host", "b.id, c.id")]] { assert!(t(x), "{x:?}"); }
+        let panjang = "a".repeat(2000);
+        for x in [&[][..], &[("host", "")], &[("host", "a b")], &[("host", "a.id"), ("host", "b.id")], &[("host", &panjang)], &[("host", "a.id"), ("x-forwarded-host", &panjang)], &[("host", "a.id"), ("x-forwarded-host", "a/?x")]] { assert!(!t(x)); }
     }
 }

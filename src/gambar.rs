@@ -20,6 +20,8 @@ const BATAS_TITIK: usize = 0x3fff * 0x3fff;
 /// JPEG bertahap dan WebP tanpa susut harus ditampung utuh di RAM (3 dan 4 byte per titik), begitu pula gambar jadinya (1,5 byte),
 /// jadi luasnya dibatasi lebih ketat.
 const BATAS_TAMPUNG: usize = 16_000_000;
+/// Alfa ditulis tanpa susut, dan penulisnya butuh 10 sampai 40 byte per titik. Hasil bening yang lebih luas dari ini diserahkan ke Node.
+const BATAS_ALFA: usize = 4_000_000;
 /// Lama terbanyak mengolah satu gambar, sama dengan batas yang diberikan Next ke sharp.
 const BATAS_WAKTU: Duration = Duration::from_secs(7);
 /// Profil warna lebih besar dari ini biasanya berisi tabel, bukan sekadar matriks.
@@ -584,6 +586,7 @@ fn baca_webp(isi: &[u8], tugas: &Tugas) -> Result<Gambar, Batal> {
     let (arah, icc) = (Arah::baru(cari(b"EXIF").and_then(arah_blok).unwrap_or(1)), periksa_icc(cari(b"ICCP").unwrap_or_default().to_vec(), false)?);
     let (l, t) = tugas.ukuran(arah, lebar, tinggi)?;
     if tugas.webp && (l, t) == (lebar, tinggi) && !arah.ada() && isi.len() as f64 <= tugas.s.utuh * (lebar * tinggi) as f64 && cari(b"EXIF").is_none() && cari(b"XMP ").is_none() { return Err(Batal::Utuh); }
+    if beralfa && l * t > BATAS_ALFA { return Err(Batal::Node); }
     let mut y = Bidang::baru(l, t, 0);
     let mut uv = [Bidang::baru(l.div_ceil(2), t.div_ceil(2), 0), Bidang::baru(l.div_ceil(2), t.div_ceil(2), 0)];
     let mut a = beralfa.then(|| Bidang::baru(l, t, 0));
@@ -736,6 +739,7 @@ fn baca_png(isi: &[u8], tugas: &Tugas) -> Result<Gambar, Batal> {
 fn bongkar_png(p: &Png, tugas: &Tugas, alfa: bool) -> Result<Option<Gambar>, Batal> {
     let arah = Arah::baru(p.arah);
     let (l, t) = tugas.ukuran(arah, p.lebar, p.tinggi)?;
+    if alfa && l * t > BATAS_ALFA { return Err(Batal::Node); }
     let tampung = |kali: usize, r: Rentang| Tampung::baru(Sumbu::baru(p.lebar, l, (1, 1), kali, arah.datar), Sumbu::baru(p.tinggi, t, (1, 1), kali, arah.tegak), 1, r);
     // dengan alfa, warnanya baru boleh diubah rentangnya setelah dibagi lagi dengan alfanya
     let rentang = if tugas.webp && !alfa { KE_WEBP } else { [TETAP; 2] };
@@ -998,6 +1002,8 @@ mod uji {
         let (b, _) = baru(olah(&tembus, 100, 90, true, &s));
         let mut c = webp::WebPDecoderConfig::new().unwrap();
         assert!(unsafe { webp::WebPGetFeatures(b.as_ptr(), b.len(), &mut c.input) } == webp::VP8StatusCode::VP8_STATUS_OK && c.input.has_alpha == 1);
+        let luas = |alfa: u8| olah(&png(2100, 2000, move |_, _| alfa), 3840, 75, true, &s);
+        assert!(matches!(luas(9), Hasil::Node) && matches!(luas(255), Hasil::Baru(..)), "hasil bening yang luas diserahkan ke Node");
         assert!(matches!(olah(&padat, 100, 90, false, &s), Hasil::Node) && matches!(olah(&tembus, 100, 90, false, &Setelan { png_ke_jpeg: true, ..s }), Hasil::Node));
         assert!(matches!(olah(&padat, 100, 90, false, &Setelan { png_ke_jpeg: true, ..s }), Hasil::Baru(_, JPEG)));
         assert!(matches!(olah(&padat[..padat.len() / 2], 100, 90, true, &s), Hasil::Asal(PNG, true)));

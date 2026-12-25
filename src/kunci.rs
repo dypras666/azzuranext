@@ -120,7 +120,8 @@ pub enum Peminta {
 }
 pub fn peminta(t: &HeaderMap) -> Peminta {
     // nama perayapnya ditulis lengkap, karena browser buatan perusahaan yang sama dipakai orang
-    const PENCARI: [&str; 26] = ["googlebot", "google-", "-google", "googleother", "bingbot", "bingpreview", "yandex.com/bots", "duckduckbot", "applebot", "baiduspider", "slurp", "sogou web", "yeti/", "seznambot", "qwantbot", "qwantify", "externalhit", "facebookcatalog", "whatsapp", "telegrambot", "twitterbot", "linkedinbot", "slackbot", "discordbot", "pinterestbot", "pinterest/0"];
+    const PENCARI: [&str; 35] = ["googlebot", "google-", "-google", "googleother", "bingbot", "bingpreview", "yandex.com/bots", "duckduckbot", "applebot", "baiduspider", "slurp", "sogou web", "yeti/", "seznambot", "qwantbot", "qwantify", "externalhit", "facebookcatalog", "whatsapp", "telegrambot", "twitterbot", "linkedinbot", "slackbot", "discordbot", "pinterestbot", "pinterest/0",
+        "bravebot", "facebot", "redditbot", "mastodon/", "slack-imgproxy", "microsoftpreview", "skypeuripreview", "yahoo link preview", "snap url preview"];
     const LAIN: [&str; 18] = ["bot", "crawl", "spider", "externalagent", "preview", "python", "curl/", "wget", "go-http", "java/", "okhttp", "scrapy", "headless", "feed", "monitor", "lighthouse", "archiver", "http-client"];
     let mut u = t.get(USER_AGENT).and_then(|v| v.to_str().ok()).unwrap_or("").to_ascii_lowercase();
     // merek ponsel yang kebetulan memuat kata bot
@@ -130,9 +131,9 @@ pub fn peminta(t: &HeaderMap) -> Peminta {
 /// Skrip yang mengaku Chrome. Di alamat https, Chrome selalu mengirim Sec-Fetch-*, jadi yang tidak membawanya pasti tiruan.
 /// WebView dan browser di dalam aplikasi menambah tanda di User-Agent-nya dan tidak ikut diperiksa, karena aplikasinya kadang mengambil halaman lebih dulu dengan cara sendiri.
 fn menyamar(t: &HeaderMap, ua: &str) -> bool {
-    if ["sec-fetch-mode", "sec-fetch-site", "sec-fetch-dest"].iter().any(|n| t.contains_key(*n)) { return false; }
+    if ua.contains(" version/") || ["sec-fetch-mode", "sec-fetch-site", "sec-fetch-dest"].iter().any(|n| t.contains_key(*n)) { return false; }
     let versi = || ua.split_once(" chrome/").and_then(|(_, v)| v.split('.').next()?.parse::<u32>().ok());
-    t.contains_key("sec-ch-ua") || t.get("x-forwarded-proto").is_some_and(|v| v == "https") && ua.ends_with(" safari/537.36") && !ua.contains(" version/") && versi().is_some_and(|v| v >= 90)
+    t.contains_key("sec-ch-ua") || t.get("x-forwarded-proto").is_some_and(|v| v == "https") && ua.ends_with(" safari/537.36") && versi().is_some_and(|v| v >= 90)
 }
 
 #[cfg(test)]
@@ -181,7 +182,8 @@ mod uji {
     #[test]
     fn golongan_peminta() {
         let peminta = |u: &'static str| peminta(&t(&[("user-agent", u)]));
-        for u in ["Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)", "Mozilla/5.0 (compatible; bingbot/2.0)", "facebookexternalhit/1.1", "WhatsApp/2.23", "AdsBot-Google (+http://www.google.com/adsbot.html)", "Pinterest/0.2 (+https://www.pinterest.com/bot.html)", "DuckDuckBot/1.1; (+http://duckduckgo.com/duckduckbot.html)", "Mozilla/5.0 (compatible; YandexImages/3.0; +http://yandex.com/bots)"] { assert_eq!(peminta(u), Peminta::Pencari, "{u}"); }
+        for u in ["Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)", "Mozilla/5.0 (compatible; bingbot/2.0)", "facebookexternalhit/1.1", "WhatsApp/2.23", "AdsBot-Google (+http://www.google.com/adsbot.html)", "Pinterest/0.2 (+https://www.pinterest.com/bot.html)", "DuckDuckBot/1.1; (+http://duckduckgo.com/duckduckbot.html)", "Mozilla/5.0 (compatible; YandexImages/3.0; +http://yandex.com/bots)",
+            "Mozilla/5.0 (compatible; redditbot/1.0; +http://www.reddit.com/feedback)", "Mozilla/5.0 (Windows NT 6.1; WOW64) SkypeUriPreview Preview/0.5", "Mozilla/5.0 (compatible; Bravebot/1.0; +https://search.brave.com/help/brave-search-crawler)", "Mastodon/4.5.0 (http.rb/5.2.0; +https://contoh.id/; Bot)"] { assert_eq!(peminta(u), Peminta::Pencari, "{u}"); }
         for u in ["", "Mozilla/5.0 (compatible; AhrefsBot/7.0; +http://ahrefs.com/robot/)", "Mozilla/5.0 (compatible; SemrushBot/7~bl)", "meta-externalagent/1.1", "curl/8.0", "python-requests/2"] { assert_eq!(peminta(u), Peminta::Perayap, "{u}"); }
         for u in ["Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/140.0 Mobile Safari/537.36", "Mozilla/5.0 (iPhone; CPU iPhone OS 19_0 like Mac OS X) AppleWebKit/605.1.15 [FBAN/FBIOS;FBAV/500]",
             "Mozilla/5.0 (Linux; Android 12; CUBOT NOTE 30 Build/SP1A; wv) AppleWebKit/537.36 Version/4.0 Chrome/140.0 Mobile Safari/537.36", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Version/4.0 Chrome/140.0 Mobile DuckDuckGo/5 Safari/537.36",
@@ -193,7 +195,7 @@ mod uji {
         assert_eq!(dengan(CHROME, &[https, ch, ("sec-fetch-mode", "navigate")]), Peminta::Orang);
         for t in [&[https][..], &[https, ch], &[ch]] { assert_eq!(dengan(CHROME, t), Peminta::Perayap); }
         assert_eq!(dengan(CHROME, &[("accept-language", "id")]), Peminta::Orang, "alamat http tidak membawa Sec-Fetch");
-        assert_eq!(dengan(WEBVIEW, &[https]), Peminta::Orang);
+        for t in [&[https][..], &[https, ch], &[ch]] { assert_eq!(dengan(WEBVIEW, t), Peminta::Orang); }
         assert_eq!(dengan("Mozilla/5.0 (Windows NT 6.1) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/72.0.3626.121 Safari/537.36", &[https]), Peminta::Orang, "Chrome lama belum mengenalnya");
     }
 }

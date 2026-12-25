@@ -2,12 +2,17 @@
 use crate::{angka::{Angka, tambah}, atur::Atur, badan::{Arus, Badan, DIAM, kumpul_semua, tunggu}};
 use hyper::{Method, Request, Response, body::{Body, Incoming}, client::conn::http1, header::{CONNECTION, CONTENT_TYPE, HeaderValue}};
 use hyper_util::rt::TokioIo;
-use std::{cell::{Cell, RefCell}, path::PathBuf, process::Stdio, rc::Rc, sync::Arc, time::{Duration, Instant}};
+use std::{cell::{Cell, RefCell}, hash::{BuildHasher, RandomState}, path::PathBuf, process::Stdio, rc::Rc, sync::Arc, time::{Duration, Instant}};
 use tokio::{net::TcpStream, process::{Child, Command}, sync::{Notify, OwnedSemaphorePermit, Semaphore}, task::spawn_local, time::{sleep, timeout}};
 
 const DETIK: Duration = Duration::from_secs(1);
 /// Kiriman sampai sebesar ini ditampung dulu di RAM.
 const KECIL: u64 = 65536;
+
+fn kosong(port: u16) -> bool { std::net::TcpListener::bind(("127.0.0.1", port)).is_ok() }
+/// Port untuk Node. Diambil di bawah rentang yang dibagikan sistem untuk sambungan keluar (di Linux mulai 32768),
+/// karena di sana port yang baru saja kosong bisa direbut sambungan lain sebelum Node sempat membukanya.
+fn cari_port(acak: u64) -> Option<u16> { (0..100).map(|i| 20_000 + (acak.wrapping_add(i * 101) % 12_000) as u16).find(|p| kosong(*p)) }
 
 pub struct Hidup { pub port: u16, pub pid: u32, pub jalan: Cell<u32>, pub terakhir: Cell<Instant> }
 enum Keadaan { Tidur, Bangun, Siap(Rc<Hidup>), Rusak(Instant) }
@@ -106,15 +111,21 @@ impl Mesin {
     async fn jalankan(self: Rc<Self>) {
         let mulai = Instant::now();
         let hasil = async {
-            let port = std::net::TcpListener::bind(("127.0.0.1", 0)).and_then(|s| s.local_addr()).map_err(|e| e.to_string())?.port();
-            let mut anak = self.perintah(port).spawn().map_err(|e| format!("{} tidak bisa dijalankan: {e}", self.atur.node))?;
-            loop {
-                if let Ok(Some(s)) = anak.try_wait() { return Err(format!("Node berhenti sebelum siap ({s})")); }
-                if TcpStream::connect(("127.0.0.1", port)).await.is_ok() { break; }
-                if mulai.elapsed() > Duration::from_secs(40) { hentikan(&mut anak).await; return Err("Node tidak membuka port".into()); }
-                sleep(Duration::from_millis(30)).await;
+            let mut ulang = 0;
+            'port: loop {
+                let port = cari_port(RandomState::new().hash_one(ulang)).ok_or("tidak ada port kosong untuk Node")?;
+                let mut anak = self.perintah(port).spawn().map_err(|e| format!("{} tidak bisa dijalankan: {e}", self.atur.node))?;
+                loop {
+                    if let Ok(Some(s)) = anak.try_wait() {
+                        // port-nya keburu dipakai program lain
+                        if ulang < 3 && !kosong(port) { ulang += 1; continue 'port; }
+                        return Err(format!("Node berhenti sebelum siap ({s})"));
+                    }
+                    if TcpStream::connect(("127.0.0.1", port)).await.is_ok() { return Ok((anak, port)); }
+                    if mulai.elapsed() > Duration::from_secs(40) { hentikan(&mut anak).await; return Err("Node tidak membuka port".into()); }
+                    sleep(Duration::from_millis(30)).await;
+                }
             }
-            Ok((anak, port))
         }.await;
         let mengganti = self.mengganti.replace(false);
         let (mut anak, port) = match hasil {
@@ -255,4 +266,18 @@ fn matikan(_: u32) {}
 fn ram(pid: u32) -> u64 {
     let s = std::fs::read_to_string(format!("/proc/{pid}/status")).unwrap_or_default();
     s.lines().filter(|b| b.starts_with("RssAnon:") || b.starts_with("VmSwap:")).filter_map(|b| b.split_whitespace().nth(1)?.parse::<u64>().ok()).sum()
+}
+
+#[cfg(test)]
+mod uji {
+    use super::*;
+    #[test]
+    fn port_untuk_node() {
+        for acak in [0, 7, u64::MAX] {
+            let p = cari_port(acak).unwrap();
+            assert!((20_000..32_000).contains(&p), "{p}");
+            let _dipakai = std::net::TcpListener::bind(("127.0.0.1", p)).unwrap();
+            assert_ne!(cari_port(acak), Some(p), "yang sedang dipakai dilewati");
+        }
+    }
 }

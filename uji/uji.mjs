@@ -3,7 +3,7 @@
 import http from 'node:http';
 import net from 'node:net';
 import { spawn } from 'node:child_process';
-import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, copyFileSync, rmSync, readdirSync, statSync, truncateSync } from 'node:fs';
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, writeFileSync, copyFileSync, rmSync, readdirSync, statSync, truncateSync, utimesSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { crc32, deflateSync, gunzipSync } from 'node:zlib';
@@ -24,7 +24,8 @@ const png = (l, t) => {
 };
 /** Ukuran WebP lossy tanpa kepala tambahan. */
 const ukuranWebp = (b) => { assert.equal(b.toString('latin1', 0, 4) + b.toString('latin1', 8, 16), 'RIFFWEBPVP8 '); return [b.readUInt16LE(26) & 0x3fff, b.readUInt16LE(28) & 0x3fff]; };
-let port = +process.env.PORT_UJI || 20000 + (process.pid % 2000) * 10, lulus = 0, gagal = 0;
+// di bawah 20000, karena mulai dari sana port-nya dipakai Node yang dinyalakan pelayan
+let port = +process.env.PORT_UJI || 10000 + (process.pid % 900) * 10, lulus = 0, gagal = 0;
 // Port milik program lain di komputer ini dilewati. Dicoba di dua alamat, karena Windows mengizinkan keduanya dipakai bersamaan.
 const bebas = async (p) => { for (const host of ['127.0.0.1', '0.0.0.0']) if (!(await new Promise((r) => { const s = net.createServer().on('error', () => r(false)).listen(p, host, () => s.close(() => r(true))); }))) return false; return true; };
 for (let i = 0; i < 20; i++) if (!(await bebas(port + i)) || !(await bebas(port + i + 500))) { port += 20; i = -1; }
@@ -86,7 +87,7 @@ const semua = [
       const k = await minta(u, { cara: 'HEAD' }); assert.equal(k.status, 200); assert.equal(k.mentah.length, 0); assert.equal(+k.t['content-length'], r.mentah.length);
       const g = await minta('/logo.png'); assert.ok(g.mentah.equals(GAMBAR)); assert.equal(g.t['cache-control'], 'public, max-age=0'); assert.equal(g.t['content-encoding'], undefined);
       const q = await minta('/logo.png', { tajuk: { range: 'bytes=10-19' } }); assert.equal(q.status, 206); assert.equal(q.mentah.length, 10); assert.equal(q.t['content-range'], 'bytes 10-19/300000');
-      assert.equal((await minta('/logo.png', { tajuk: { range: 'bytes=300000-' } })).status, 416);
+      assert.equal((await minta('/logo.png', { tajuk: { range: 'bytes=300000-' } })).status, 416); assert.equal((await minta('/_next/static/chunks/app/[slug]/a.js', { tajuk: { range: 'bytes=900000-' } })).t['cache-control'], 'no-store');
       const h = await minta('/logo.png', { cara: 'HEAD' }); assert.equal(h.t['content-length'], '300000'); assert.equal(h.mentah.length, 0);
       const o = await minta('/kosong.txt'); assert.equal(o.status, 200); assert.equal(o.mentah.length, 0);
     });
@@ -174,10 +175,11 @@ const semua = [
       uji('tajuk dalam dan mode draf melewati simpanan', async () => { await minta('/lama2/'); for (const t of [{ 'x-prerender-revalidate': 'x' }, { 'x-middleware-subrequest': 'x' }, { cookie: 'a=1; __prerender_bypass=x' }, { authorization: 'Bearer x' }]) assert.equal((await minta('/lama2/', { tajuk: t })).t['x-dari'], 'node', JSON.stringify(t)); }),
     ]);
   }),
-  kelompok('aliran', { teruskan: { '/api/': `http://127.0.0.1:${port + 500}`, '/unggah/': `http://127.0.0.1:${port + 500}/ember/foto/` } }, async (a, uji) => {
+  kelompok('aliran', { hilang: `http://127.0.0.1:${port + 500}`, teruskan: { '/api/': `http://127.0.0.1:${port + 500}`, '/unggah/': `http://127.0.0.1:${port + 500}/ember/foto/` } }, async (a, uji) => {
     const { minta, kali } = a, ASAL = a.PORT + 500 + 0; await a.nyala();
     const asal = http.createServer(async (q, r) => {
       let b = ''; for await (const c of q) b += c;
+      if (q.headers.range === 'bytes=99-') { r.writeHead(416, { 'Content-Range': 'bytes */5' }); return r.end(); }
       if (q.url === '/ember/foto/a.jpg') { r.writeHead(q.headers.range ? 206 : 200, { 'Content-Type': 'image/jpeg', ETag: '"x"', 'x-amz-rahasia': '1', 'Set-Cookie': 'a=1', ...(q.headers.range ? { 'Content-Range': 'bytes 0-1/5' } : {}) }); return r.end(q.headers.range ? 'fo' : `foto${q.headers.cookie || q.headers.authorization || '!'}`); }
       if (q.url.includes('..') || q.url.includes('%2e')) { r.writeHead(200); return r.end('tembus'); }
       if (q.url.startsWith('/ember/')) { r.writeHead(403, { 'Content-Type': 'application/xml' }); return r.end('<Error>rahasia</Error>'); }
@@ -199,15 +201,17 @@ const semua = [
     await uji('folder unggahan di penyimpanan lain', async () => {
       const r = await minta('/unggah/a.jpg', { tajuk: { cookie: 'saya=1', authorization: 'Bearer x' } }); assert.deepEqual([r.status, r.teks, r.t['content-type'], r.t['cache-control'], r.t['access-control-allow-origin']], [200, 'foto!', 'image/jpeg', 'public, max-age=31536000, immutable', '*']); assert.equal(r.t['x-amz-rahasia'] ?? r.t['set-cookie'], undefined);
       assert.deepEqual([(await minta('/unggah/a.jpg', { tajuk: { range: 'bytes=0-1' } })).status, (await minta('/unggah/a.jpg', { cara: 'HEAD' })).mentah.length], [206, 0]);
+      const l = await minta('/unggah/a.jpg', { tajuk: { range: 'bytes=99-' } }); assert.deepEqual([l.status, l.t['cache-control']], [416, 'no-store']);
       const b = await minta('/unggah/tidak-ada.jpg'); assert.equal(b.status, 404); assert.ok(!b.teks.includes('rahasia')); for (const j of ['/unggah/../api/x', '/unggah/%2e%2e/x', '/unggah/a/%2E./x', '/unggah/..%5cx']) assert.equal((await minta(j)).status, 404, j);
     });
-    await uji('.. tidak bisa keluar dari awalan terusan', async () => { for (const j of ['/api/../rahasia', '/api/%2e%2E/rahasia', '/api/a/..%2f..%2frahasia', '/api/..%5crahasia', '/api/./x']) { const r = await minta(j); assert.equal(r.status, 404, j); assert.ok(!r.teks.includes('tembus'), j); } });
+    await uji('berkas statis dari build lama diminta ke server lain', async () => assert.equal(JSON.parse((await minta('/_next/static/chunks/lama.js')).teks).url, '/_next/static/chunks/lama.js'));
+    await uji('.. tidak bisa keluar dari awalan terusan', async () => { for (const j of ['/_next/static/../../rahasia', '/_next/static/%2e%2e/rahasia', '/api/../rahasia', '/api/%2e%2E/rahasia', '/api/a/..%2f..%2frahasia', '/api/..%5crahasia', '/api/./x']) { const r = await minta(j); assert.equal(r.status, 404, j); assert.ok(!r.teks.includes('tembus'), j); } });
     asal.close(); asal.closeAllConnections();
     await uji('server asal mati dijawab 502', async () => assert.equal((await minta('/api/x')).status, 502));
   }),
   ...[true, false].map((dalam) => kelompok(dalam ? 'foto' : 'foto dari jaringan dalam', { jatahBot: dalam ? 1 : 0 }, async (a, uji) => {
     const S = a.PORT + 500, FOTO = png(900, 450), KECIL = png(300, 150), minta = {}, dasar = { path: '/_next/image/', formats: ['image/webp'], deviceSizes: [640, 1600], imageSizes: [128], qualities: [75], minimumCacheTTL: 5000, contentDispositionType: 'attachment', contentSecurityPolicy: "script-src 'none'", dangerouslyAllowLocalIP: dalam };
-    a.tulis('.next/required-server-files.json', { config: { trailingSlash: true, basePath: '', i18n: null, experimental: {}, images: { ...dasar, remotePatterns: [{ protocol: 'http', hostname: 'localhost', port: String(S), pathname: '/ember/**' }] } } });
+    a.tulis('.next/required-server-files.json', { config: { trailingSlash: true, basePath: '', i18n: null, experimental: {}, images: { ...dasar, remotePatterns: ['http', 'https'].map((protocol) => ({ protocol, hostname: 'localhost', port: String(S), pathname: '/ember/**' })) } } });
     const s3 = http.createServer((q, r) => {
       minta[q.url] = (minta[q.url] || 0) + 1; const kirim = (st, t, b) => { r.writeHead(st, t); r.end(b); };
       const f = q.url === '/ember/foto2.png' ? KECIL : FOTO;
@@ -244,7 +248,7 @@ const semua = [
     ]);
     if (dalam) await uji('yang tidak biasa tetap dikerjakan Node', async () => {
       assert.equal(a.nyalaan(), 0, 'sejauh ini Node belum pernah menyala'); const n = () => a.kali('/_next/image/');
-      let sudah = 0; for (const [j, t] of [[u('pindah.png'), webp], [u('halaman.png'), webp], [u('foto1.png', 641), webp], [u('../rahasia.png'), webp], ['/_next/image/?url=%2Flogo.png&w=640&q=75', webp], [u('foto3.png'), { accept: 'image/png' }]]) { await a.minta(j, { tajuk: t }); assert.equal(await n(), ++sudah, j); }
+      let sudah = 0; for (const [j, t] of [[u('pindah.png'), webp], [u('halaman.png'), webp], [u('foto1.png', 641), webp], [u('foto5.png').replace('http%3A', 'https%3A'), webp], [u('../rahasia.png'), webp], ['/_next/image/?url=%2Flogo.png&w=640&q=75', webp], [u('foto3.png'), { accept: 'image/png' }]]) { await a.minta(j, { tajuk: t }); assert.equal(await n(), ++sudah, j); }
       assert.equal(minta['/rahasia.png'] ?? minta['/ember/../rahasia.png'], undefined);
     });
     s3.close(); s3.closeAllConnections();
@@ -288,6 +292,14 @@ const semua = [
         await minta('/isr2/'); await tunggu(2100); for (const t of [ahrefs, samar]) assert.equal((await minta('/isr2/', { tajuk: t })).t['x-dari'], 'simpanan-basi'); await tunggu(300); assert.equal(await kali('/isr2/'), 1);
         await minta('/isr2/', { tajuk: { 'user-agent': 'Googlebot/2.1' } }); await tunggu(300); assert.equal(await kali('/isr2/'), 2, 'segarBot 0 berlaku untuk mesin pencari');
       }),
+      uji('peta situs tetap disegarkan demi perayap', async () => { await minta('/peta.xml'); await tunggu(2100); assert.equal((await minta('/peta.xml', { tajuk: ahrefs })).t['x-dari'], 'simpanan-basi'); await tunggu(300); assert.equal(await kali('/peta.xml'), 2); }),
+      uji('permintaan yang janggal tidak merusak salinan bersama', async () => {
+        const mentah = (teks) => new Promise((ya, tidak) => { let b = ''; const s = net.connect(a.PORT, '127.0.0.1', () => s.write(teks)); s.on('data', (d) => { b += d.toString('latin1'); }); s.on('close', () => ya(b)); s.on('error', tidak); });
+        await minta('/isr-janggal/'); await minta('/salah-minta/'); await tunggu(2100);
+        for (const x of ['HTTP/1.1\r\n', 'HTTP/1.0\r\n', `HTTP/1.1\r\nHost: a\r\nX-Forwarded-Host: ${'a'.repeat(20000)}\r\n`]) assert.match(await mentah(`GET /isr-janggal/ ${x}Connection: close\r\n\r\n`), /^HTTP\/1\.[01] 200[^]*x-dari: simpanan-basi/i);
+        await minta('/salah-minta/'); await tunggu(400); assert.equal(await kali('/isr-janggal/'), 1, 'tidak ikut menyegarkan'); assert.equal(await kali('/salah-minta/'), 2);
+        for (const j of ['/isr-janggal/', '/salah-minta/']) { const r = await minta(j); assert.equal(nomor(r), 1, j); assert.match(r.t['x-dari'], /^simpanan/, j); } await tunggu(300); assert.equal(await kali('/isr-janggal/'), 2);
+      }),
       uji('halaman yang tadinya tidak ada: mesin pencari dan pratinjau tautan memicu penyegaran', async () => {
         assert.equal((await minta('/terbit/')).status, 404); await tunggu(2100); assert.equal((await minta('/terbit/', { tajuk: ahrefs })).status, 404); await tunggu(300); assert.equal(await kali('/terbit/'), 1);
         await minta('/terbit/', { tajuk: { 'user-agent': 'facebookexternalhit/1.1' } }); await tunggu(400); assert.equal((await minta('/terbit/')).status, 200);
@@ -319,6 +331,27 @@ const semua = [
       const r = await Promise.race([Promise.all([1, 2, 3, 4, 5, 6].map((n) => Promise.race([minta(`/lama-b${n}/`, { tajuk: ahrefs }).catch(() => ({})), tunggu(1500).then(() => ({ status: 'menunggu' }))])))]), s = r.map((x) => x.status);
       assert.deepEqual(['200', '429', 'menunggu'].map((x) => s.filter((y) => String(y) === x).length), [1, 3, 2], s.join()); assert.equal(r.find((x) => x.status === 429).t['retry-after'], '300');
       assert.equal((await minta('/lama-b9/')).status, 200, 'pembaca tidak kena jatah'); assert.equal((await minta('/isr1/', { tajuk: ahrefs })).status, 200);
+      assert.equal((await minta('/robots.txt', { tajuk: ahrefs })).status, 200, 'robots.txt tidak ikut dibatasi');
+    });
+  }),
+  kelompok('jatah', { jatahBot: 30 }, async (a, uji) => {
+    const { minta, kali } = a; await a.nyala(); const ahrefs = { 'user-agent': 'AhrefsBot/7.0' };
+    await uji('perayap yang selesai menunggu giliran memakai halaman yang sudah disusun untuk orang lain', async () => {
+      await minta('/'); await minta('/lama-c1/', { tajuk: ahrefs }); const r = minta('/lama-c2/', { tajuk: ahrefs }); await tunggu(500); assert.equal((await minta('/lama-c2/')).t['x-dari'], 'node');
+      assert.equal((await r).t['x-dari'], 'simpanan'); assert.equal(await kali('/lama-c2/'), 1);
+    });
+    await uji('jatah habis: salinan yang sudah tua sekali masih diberikan', async () => {
+      const f = join(a.dir, '.next/cache/azzuranext'), semua = (d) => readdirSync(d, { withFileTypes: true }).flatMap((x) => x.isDirectory() ? semua(join(d, x.name)) : [join(d, x.name)]);
+      // umurnya dimundurkan jadi 31 hari; salinan c2 dibuat masih boleh dipakai selagi disegarkan
+      const t = Math.floor(Date.now() / 1000) - 31 * 86400, tuakan = (j, basi) => {
+        const p = semua(f).find((x) => readFileSync(x).includes(j)), b = readFileSync(p), k = Buffer.from(b.toString('latin1').replace(/\n200 \d{10} (\d+) (\d+) /, (_, segar, dulu) => `\n200 ${t} ${segar} ${basi || dulu} `), 'latin1');
+        k.writeUInt32LE(b.readUInt32LE(4) + k.length - b.length, 4); writeFileSync(p, k); utimesSync(p, t, t);
+      };
+      await tunggu(400); await a.padam(); tuakan('/lama-c1/'); tuakan('/lama-c2/', 31535940); await a.nyala();
+      const s = Array.from({ length: 14 }, (_, n) => minta(`/lama-d${n}/`, { tajuk: ahrefs, putus: 1500 }).catch(() => {})); await tunggu(500);
+      const r = await minta('/lama-c1/', { tajuk: ahrefs }); assert.deepEqual([r.status, r.t['x-dari'], r.t['cache-control']], [200, 'simpanan-basi', 'private, no-store']); assert.equal((await minta('/lama-baru/', { tajuk: ahrefs })).status, 429);
+      const b = await minta('/lama-c2/', { tajuk: ahrefs }); assert.deepEqual([b.t['x-dari'], b.t['cache-control']], ['simpanan-basi', 'private, no-store']); await tunggu(300); assert.equal(await kali('/lama-c2/'), 0, 'menyegarkan demi perayap ikut dibatasi');
+      assert.equal((await minta('/lama-c2/')).t['x-dari'], 'simpanan-basi'); await a.sampai(async () => (await kali('/lama-c2/')) === 1); await Promise.all(s);
     });
   }),
   kelompok('pantau', {}, async (a, uji) => {
@@ -351,6 +384,12 @@ const semua = [
     });
     if (LINUX) await uji('Node sempat menutup diri sebelum pelayan keluar', async () => { await a.padam(); await a.nyala({ PAMIT: '1' }); await minta('/dinamis/'); await a.padam(); assert.ok(readdirSync(a.dir).includes('pamit')); assert.doesNotMatch(a.log, /berhenti sendiri/); });
     if (LINUX) await uji('siaran yang masih terbuka tidak menghalanginya', async () => { rmSync(join(a.dir, 'pamit')); await a.nyala({ PAMIT: '1' }); const s = await a.diam('GET /siaran/ HTTP/1.1\r\nHost: a\r\n\r\n'); await tunggu(500); await a.padam(); s.destroy(); assert.ok(readdirSync(a.dir).includes('pamit')); });
+    // Hanya di Windows sambungan keluar dari Node benar-benar menghalangi port-nya dibuka.
+    if (!LINUX) await uji('port Node yang keburu dipakai program lain diganti', async () => {
+      await a.padam(); await a.nyala({ REBUT: '1' }); const f = join(a.dir, 'port'), r = minta('/dinamis/'), s = net.createServer((x) => x.on('error', () => {})); await a.sampai(() => existsSync(f) && readFileSync(f, 'utf8').endsWith(';'));
+      await new Promise((k) => s.listen(0, '127.0.0.1', k)); const p = parseInt(readFileSync(f, 'utf8')), c = net.connect({ port: s.address().port, host: '127.0.0.1', localAddress: '127.0.0.1', localPort: p }); await new Promise((ya, tidak) => c.on('connect', ya).on('error', tidak));
+      a.tulis('direbut', ''); assert.equal((await r).status, 200); assert.match(a.log, /EADDRINUSE/); assert.doesNotMatch(a.log, /berhenti sebelum siap/); assert.equal(a.nyalaan(), 1); assert.ok(p >= 20000 && p < 32000); c.destroy(); s.close();
+    });
     await uji('build baru tidak memakai simpanan build lama', async () => { await a.padam(); a.tulis('.next/BUILD_ID', 'uji2'); await a.nyala(); assert.equal((await minta('/lama/')).t['x-dari'], 'node'); assert.equal(readdirSync(join(a.dir, '.next/cache/azzuranext')).filter((x) => x.length === 12).length, 1); });
   }),
   kelompok('tinggal', { serentak: 1 }, async (a, uji) => {

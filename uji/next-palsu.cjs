@@ -1,5 +1,5 @@
 // Meniru bagian next/dist/server/lib/start-server yang dipakai azzuranext, dengan halaman yang perilakunya bisa ditebak.
-const http = require('node:http'), net = require('node:net');
+const http = require('node:http'), net = require('node:net'), fs = require('node:fs');
 const hitung = {}, terakhir = {};
 let tumpang, tinggal, jalan = 0, puncak = 0;
 const VARY = 'rsc, next-router-state-tree, next-router-prefetch, next-router-segment-prefetch';
@@ -25,8 +25,10 @@ setInterval(() => { try { process.kill(process.ppid, 0); } catch { process.exit(
 exports.startServer = async ({ port, hostname, config }) => {
   if (process.env.GAGAL_NYALA) process.exit(3);
   // seperti Next: baru berhenti setelah semua sambungan putus
-  if (process.env.PAMIT) process.on('SIGTERM', () => pelayan.close(() => setTimeout(() => { require('node:fs').writeFileSync('pamit', ''); process.exit(143); }, 400)));
+  if (process.env.PAMIT) process.on('SIGTERM', () => pelayan.close(() => setTimeout(() => { fs.writeFileSync('pamit', ''); process.exit(143); }, 400)));
   await tunggu(+process.env.LAMA_NYALA || 0);
+  // memberi waktu ke penguji untuk memakai port-nya lebih dulu
+  if (process.env.REBUT && !fs.existsSync('direbut')) { fs.writeFileSync('port', `${port};`); while (!fs.existsSync('direbut')) await tunggu(20); }
   const pelayan = http.createServer(async (q, r) => {
     const j = q.url.split('?')[0], n = hitung[j] = (hitung[j] || 0) + 1;
     terakhir[j] = { tajuk: q.headers, url: q.url, cara: q.method };
@@ -62,6 +64,7 @@ exports.startServer = async ({ port, hostname, config }) => {
     if (j === '/vary/') return jawab(200, { ...isr(100), Vary: 'Cookie' }, isi(`vary ${n}`));
     if (j === '/dinamis-lambat/') { await tunggu(400); return jawab(200, dinamis, isi(`lambat ${n}`)); }
     if (j === '/rusak/') return n === 1 ? jawab(200, isr(), isi('masih bagus')) : jawab(500, dinamis, 'rusak');
+    if (j === '/salah-minta/') return n === 2 ? jawab(431, dinamis, 'tajuk terlalu panjang') : jawab(200, isr(), isi(`utuh ${n}`));
     if (j === '/dihapus/') return n === 1 ? jawab(200, isr(), isi('masih ada')) : jawab(404, dinamis, isi('tidak ada'));
     if (j === '/besar/') { r.writeHead(200, isr(100)); for (let i = 0; i < 10; i++) if (!r.write(Buffer.alloc(1 << 20, 97 + i))) await new Promise((k) => r.once('drain', k)); return r.end(); }
     if (j === '/putus/') { r.writeHead(200, { ...isr(100), 'Content-Length': 5000 }); r.write('separuh'); await tunggu(50); return r.destroy(); }
